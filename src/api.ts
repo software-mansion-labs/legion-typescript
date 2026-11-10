@@ -1,0 +1,276 @@
+import { type Agent, definedAgent } from "./agent.js";
+import { currentConfiguration } from "./config.js";
+import { inspect, isWellFormedText } from "./messages.js";
+import { liveAgent } from "./registry.js";
+import {
+  AgentAlreadyStartedError,
+  type CallOptions,
+  RateLimitedError,
+  RunningAgent,
+  type StartOptions,
+  type TurnResult,
+  unfinishedTurn,
+} from "./running-agent.js";
+import type { Store } from "./store.js";
+import { currentScope } from "./vault.js";
+
+/**
+ * Starts a long-lived agent that keeps its conversation across calls.
+ *
+ *     const agent = await start(AssistantAgent);
+ *     await agent.call("What is the capital of France?");
+ *     await agent.call("And its population?");
+ *     await agent.stop();
+ *
+ * With a store and an `agentId`, the conversation saved under that id is
+ * continued. Throws `RateLimitedError` when a rate limit denies the start,
+ * `AgentAlreadyStartedError` when a live agent owns the id, and
+ * `AgentMismatchError` when the stored conversation belongs to another agent
+ * definition.
+ */
+export async function start<Output>(
+  agent: Agent<Output>,
+  options: StartOptions = {},
+): Promise<RunningAgent<Output>> {
+  return (await RunningAgent.start(agent, options, "normal")).running;
+}
+
+/**
+ * Runs an agent on a single task and returns the result.
+ *
+ * Starts a temporary agent, waits for the turn, then stops it. Takes the
+ * options of `start`, so a one-off run can continue and save a conversation
+ * with `store` and `agentId`. When a live agent already owns that id, the
+ * task goes to it instead and it is left running.
+ */
+export async function execute<Output>(
+  agent: Agent<Output>,
+  task: unknown,
+  options: StartOptions = {},
+): Promise<TurnResult<Output>> {
+  let running: RunningAgent<Output>;
+  try {
+    running = await start(agent, options);
+  } catch (error) {
+    if (error instanceof AgentAlreadyStartedError) {
+      return (error.agent as RunningAgent<Output>).call(task, { signal: options.signal });
+    }
+    if (error instanceof RateLimitedError) {
+      return { status: "cancel", reason: "rate_limited", violations: error.violations };
+    }
+    throw error;
+  }
+
+  try {
+    return await running.call(task);
+  } finally {
+    await running.stop();
+  }
+}
+
+/** The live agent that owns `agentId` in this process, if one does. */
+export function lookup(agentId: string): RunningAgent | undefined {
+  return liveAgent(checkedId(agentId));
+}
+
+/**
+ * Brings a saved conversation back as a running agent.
+ *
+ * Returns the live agent when one already owns `agentId`. Otherwise starts
+ * the agent the conversation belongs to - found by the name it was defined
+ * under - and, when the conversation stopped mid-turn, finishes that turn in
+ * the background: from a saved checkpoint when one exists, or from a prompt
+ * with nothing after it. Returns `undefined` when the store has no
+ * conversation of a defined agent under that id.
+ *
+ * Rate-limit rules and vault values are not saved, so pass them again.
+ */
+export async function resume(
+  agentId: string,
+  options: StartOptions = {},
+): Promise<RunningAgent | undefined> {
+  const store = requiredStore(options, "resume");
+  const live = liveAgent(checkedId(agentId));
+  if (live) return live;
+
+  const stored = await store.get(agentId);
+  const agent = stored?.agent === undefined ? undefined : definedAgent(stored.agent);
+  if (!agent) return undefined;
+
+  try {
+    return (await RunningAgent.start(agent, { ...options, agentId, store }, "resume")).running;
+  } catch (error) {
+    if (error instanceof AgentAlreadyStartedError) return error.agent;
+    throw error;
+  }
+}
+
+export type RecoverResult = "recovered" | "already_running" | "not_recoverable";
+
+/**
+ * Finishes an interrupted run and waits for it.
+ *
+ * A run is interrupted when its saved status is `"running"` and its last
+ * turn never finished. Only root agents are recovered: a recovered parent
+ * replays the evaluation that dispatched its sub-agents, so recovering those
+ * too could do the same work twice. Unlike `resume`, no live agent is
+ * returned - a temporary one drives the turn to its end and stops.
+ *
+ * The recovered turn was already allowed, so it is not rate limited.
+ */
+export async function recover(agentId: string, options: StartOptions = {}): Promise<RecoverResult> {
+  const store = requiredStore(options, "recover");
+  const stored = await store.get(checkedId(agentId));
+  const agent = stored?.agent === undefined ? undefined : definedAgent(stored.agent);
+
+  if (
+    !agent ||
+    stored?.status !== "running" ||
+    stored.parentAgentId !== undefined ||
+    !unfinishedTurn(stored.conversationState)
+  ) {
+    return "not_recoverable";
+  }
+
+  try {
+    const { continued } = await RunningAgent.start(
+      agent,
+      { rateLimit: { rules: [] }, ...options, agentId, store },
+      "recover",
+    );
+    await continued;
+    return "recovered";
+  } catch (error) {
+    if (error instanceof AgentAlreadyStartedError) return "already_running";
+    throw error;
+  }
+}
+
+export interface RecoveryOptions {
+  stores: readonly Store[];
+  /** How many of each store's newest conversations to look at. */
+  scanLimit: number;
+  /** Recoveries in flight at once. Default 3. */
+  concurrency?: number;
+}
+
+/**
+ * Recovers every interrupted root run among the newest conversations of
+ * `stores`. Call it once when the application starts, after the modules that
+ * define its agents are loaded. Returns the ids it recovered.
+ */
+export async function recoverInterrupted(options: RecoveryOptions): Promise<string[]> {
+  const interrupted: { store: Store; agentId: string }[] = [];
+  for (const store of options.stores) {
+    for (const stored of await store.list(options.scanLimit)) {
+      if (
+        stored.status === "running" &&
+        stored.parentAgentId === undefined &&
+        unfinishedTurn(stored.conversationState)
+      ) {
+        interrupted.push({ store, agentId: stored.agentId });
+      }
+    }
+  }
+
+  const recovered: string[] = [];
+  const workers = Array.from({ length: Math.max(1, options.concurrency ?? 3) }, async () => {
+    for (let next = interrupted.shift(); next; next = interrupted.shift()) {
+      if ((await recover(next.agentId, { store: next.store })) === "recovered") {
+        recovered.push(next.agentId);
+      }
+    }
+  });
+  await Promise.all(workers);
+  return recovered;
+}
+
+export type Task<Output = unknown> = readonly [agent: Agent<Output>, task: unknown];
+
+export type ParallelResult =
+  | { status: "ok"; result: unknown[] }
+  | Exclude<TurnResult, { status: "ok" }>;
+
+/**
+ * Runs several agent tasks at once and collects their results in task
+ * order, or returns the first cancellation.
+ *
+ *     const outcome = await parallel([
+ *       [ResearchAgent, "Find recent TypeScript blog posts"],
+ *       [AnalysisAgent, "Summarize market trends"],
+ *     ]);
+ *
+ * With a `timeout` or `signal`, giving up stops every run and rejects.
+ */
+export async function parallel(
+  tasks: readonly Task[],
+  options: CallOptions = {},
+): Promise<ParallelResult> {
+  const signals = [
+    ...(options.signal ? [options.signal] : []),
+    ...(options.timeout === undefined ? [] : [AbortSignal.timeout(options.timeout)]),
+  ];
+  const signal = signals.length > 0 ? AbortSignal.any(signals) : undefined;
+
+  const results = await Promise.all(tasks.map(([agent, task]) => execute(agent, task, { signal })));
+  const cancelled = results.find((result) => result.status === "cancel");
+  if (cancelled) return cancelled;
+  return { status: "ok", result: results.map((result) => (result as { result: unknown }).result) };
+}
+
+export type PipelineStep = readonly [
+  agent: Agent<unknown>,
+  task: string | number | boolean | object | null | ((previous: unknown) => unknown),
+];
+
+/**
+ * Runs agent tasks one after another. A step's task is a value, or a
+ * function that builds it from the previous step's result. Stops at the
+ * first cancellation.
+ *
+ *     const outcome = await pipeline([
+ *       [ResearchAgent, "Find recent TypeScript news"],
+ *       [WriterAgent, (research) => `Write a summary based on: ${research}`],
+ *     ]);
+ */
+export async function pipeline(steps: readonly PipelineStep[]): Promise<TurnResult> {
+  let previous: TurnResult = { status: "ok", result: null };
+  for (const [agent, task] of steps) {
+    if (previous.status !== "ok") return previous;
+    previous = await execute(agent, typeof task === "function" ? task(previous.result) : task);
+  }
+  return previous;
+}
+
+/**
+ * Chains an agent task after a previous result, such as `parallel`'s. A
+ * cancellation passes through untouched.
+ *
+ * Not called `then`: a module that exports a `then` function is a thenable,
+ * and `await import()` of it never settles.
+ */
+export async function andThen<Output>(
+  previous: TurnResult | ParallelResult,
+  agent: Agent<Output>,
+  task: (result: never) => unknown,
+): Promise<TurnResult<Output>> {
+  if (previous.status !== "ok") return previous;
+  return execute(agent, (task as (result: unknown) => unknown)(previous.result));
+}
+
+function checkedId(agentId: string): string {
+  if (!isWellFormedText(agentId)) {
+    throw new TypeError(`agentId must be a string, got: ${inspect(agentId)}`);
+  }
+  return agentId;
+}
+
+function requiredStore(options: StartOptions, operation: string): Store {
+  const store = options.store ?? currentScope().agent?.store ?? currentConfiguration().store;
+  if (!store) {
+    throw new TypeError(
+      `${operation} requires a store - pass one or set it with configure({ store })`,
+    );
+  }
+  return store;
+}

@@ -1,0 +1,194 @@
+# Evoca
+
+Evoca is a TypeScript runtime for AI agents that live inside your application and get things done by writing code.
+
+You give an agent some of your functions as tools. When it gets a task, the agent reads the tools' source, writes a JavaScript snippet, runs it in a sandbox, looks at the result and keeps going until the task is done. One step can loop and branch over your data instead of making an LLM round trip per tool call. [Anthropic on why code execution beats tool calling](https://www.anthropic.com/engineering/code-execution-with-mcp).
+
+You can run an agent two ways:
+
+- **In your app.** Your code hands the agent a task, and Evoca calls the LLM, runs the code it writes and gives you the answer.
+- **Over MCP.** Claude Code, Cursor or another MCP client connects to your app. Its model writes the code and Evoca runs it in the agent's sandbox, so your app needs no API key.
+
+Both share your tools, the sandbox, persistence and rate limits.
+
+Evoca isn't a coding agent - it won't edit your codebase. Use Claude Code or Codex for that.
+
+Evoca is the TypeScript port of [Legion](https://github.com/software-mansion/legion), Software Mansion's agent framework for Elixir.
+
+## Installation
+
+```sh
+npm install @swmansion/evoca
+```
+
+Evoca needs Node.js 22 or newer. The default model is `openai:gpt-5.6-luna`, which reads `OPENAI_API_KEY` from the environment.
+
+## Usage
+
+### In your app
+
+Wrap the functions you want the agent to use in a tool:
+
+```ts
+// orders-tool.ts
+import { defineTool, Vault } from "@swmansion/evoca";
+import { listOrders, trackOrder } from "./orders.js";
+
+export const OrdersTool = defineTool({
+  name: "OrdersTool",
+  functions: {
+    /** The signed-in customer's orders, newest first */
+    async myOrders() {
+      const orders = await listOrders(Vault.fetch("currentUser"));
+      return orders.map((order) => ({ id: order.id, items: order.items.map((item) => item.name) }));
+    },
+
+    /** Carrier tracking status of one of the customer's orders */
+    track: (orderId: string) => trackOrder(Vault.fetch("currentUser"), orderId),
+  },
+});
+```
+
+Give the tool to an agent. The agent's `description` is its job description:
+
+```ts
+import { defineAgent } from "@swmansion/evoca";
+import { OrdersTool } from "./orders-tool.js";
+
+export const SupportAgent = defineAgent({
+  name: "SupportAgent",
+  description: "Helps a signed-in customer with their orders.",
+  tools: [OrdersTool],
+});
+```
+
+Run it for the customer who's asking. Your tools find them in the `Vault`:
+
+```ts
+import { execute, Vault } from "@swmansion/evoca";
+
+const outcome = await Vault.run({ currentUser: user }, () =>
+  execute(SupportAgent, "Where's the hoodie I ordered last week?"),
+);
+//=> { status: "ok", result: "It shipped on Monday and should arrive tomorrow." }
+```
+
+To answer, the agent read the tool's source, then wrote and ran this:
+
+```js
+const orders = await OrdersTool.myOrders();
+const hoodie = orders.find((order) => order.items.some((item) => /hoodie/i.test(item)));
+return hoodie ? await OrdersTool.track(hoodie.id) : "no hoodie in recent orders";
+```
+
+A turn ends in `{ status: "ok", result }`, or in `{ status: "cancel", reason }` when a limit stopped it - too many iterations, too many failures in a row, or a rate limit.
+
+### Over MCP
+
+Serve the same agent to MCP clients. MCP support needs the optional `@modelcontextprotocol/sdk` package next to Evoca:
+
+```ts
+import { createMcpServer } from "@swmansion/evoca/mcp";
+
+const mcp = createMcpServer({ agent: SupportAgent, name: "my_app", version: "1.0.0" });
+
+await mcp.listen(4000);
+// or, in an app that has an HTTP server: app.all("/mcp", (request, response) => mcp.handleRequest(request, response, request.body));
+```
+
+Add `http://localhost:4000/mcp` to your client as an HTTP server. Its model gets two tools: `help` to read your tools' source, and `repl` to run JavaScript in the agent's sandbox.
+
+Before you expose it, add authorization. Until then, tools see no user and anyone who reaches the endpoint can run code in your sandbox:
+
+```ts
+createMcpServer({
+  agent: SupportAgent,
+  name: "my_app",
+  version: "1.0.0",
+  // Return who is calling, or undefined to answer 401.
+  authenticate: (request) => verifyBearerToken(request.headers.authorization),
+  // Which agent the call belongs to, and what its tools read from the Vault.
+  session: (call) => ({
+    agentId: `mcp:user:${call.auth?.clientId}`,
+    store,
+    vault: { currentUser: call.auth?.extra?.user },
+  }),
+});
+```
+
+Without `session`, every MCP session gets an anonymous agent of its own that stops with the session. For a stdio server, pass the SDK's `StdioServerTransport` to `mcp.connect()`.
+
+## Features
+
+- **Tools.** `defineTool` turns functions into a tool. The agent reads the file that defines it - TypeScript, types and doc comments included - so there's no schema to keep in sync. After a build it reads the same file through its source map, or the compiled functions and their doc comments when there is none. The model sees the whole file, so give a tool a file of its own and keep it a small facade that returns plain data; pass `description` to hand it something else to read.
+- **Sandbox.** Agents write JavaScript that runs in [QuickJS](https://github.com/quickjs-ng/quickjs) compiled to WebAssembly, each evaluation in a fresh VM on its own worker thread with time and memory limits. The guest has the JavaScript language and nothing else - no `process`, modules, network or timers - and your tools are the only way out. Tool functions are awaited from the code, several at once with `Promise.all`. Another language can be plugged in through the `Sandbox` interface.
+- **Authorization.** Tools read the current user from `Vault` and authorize each call themselves, as a route handler would. `Vault` lives in the async context, so it follows a request into its agents, their sub-agents and parallel runs. Generated code can't read or change it, so it can't act as someone else or get at credentials kept there. It still picks the arguments, so check them: `track(orderId)` above passes the user along so `trackOrder` can refuse someone else's order.
+- **Long-lived agents.** `start(agent)` starts an agent that keeps its conversation across `agent.call(message)`. `agent.eval(code)` runs code in its sandbox without a model. Stop one with `agent.stop()`, or tie it to a lifetime with an `AbortSignal`.
+- **Sub-agents.** With `agentTool({ agents })`, an agent's code hands subtasks to other agents, one at a time or in parallel. To split the work in your own code rather than leave it to the LLM, `parallel` runs several agents at once and `pipeline` feeds each agent's answer to the next. `humanTool({ handler })` lets an agent ask a person mid-task.
+- **Persistence.** Pass a `store` and an `agentId` and the conversation is saved and continued on the next start. `resume(agentId)` brings an agent back after a crash or deploy and finishes the turn it was in; `recoverInterrupted` does it for every interrupted run at boot. `MemoryStore` ships in the core, `PostgresStore` in `@swmansion/evoca/postgres` (it takes a [`pg`](https://node-postgres.com) pool).
+- **Rate limiting.** Each user, IP or tenant gets caps on agents, tokens and code evaluations per time window, and on concurrent turns. A turn is checked before it runs, so a denied one never reaches the LLM. `MemoryRateLimiter` and `PostgresRateLimiter` implement the `RateLimiter` interface.
+- **Eval guard.** An `evalGuard` sees every snippet before it runs and can refuse it, for policy the sandbox cannot express. `llmGuard({ policy })` writes one from a policy in plain language.
+- **Structured output and images.** Give an agent an `outputSchema` (JSON Schema) and its result is that object. Send images and files with `image()`, `imageUrl()` and `file()`.
+- **Observability.** `Telemetry.attach` receives an event for every turn, model request, evaluation and MCP call, and `Telemetry.attachDefaultLogger()` logs them in a readable form.
+
+## Configuration
+
+Defaults for all agents go in `configure`, each agent can override them in its definition, and each run in its options:
+
+```ts
+import { configure, defineAgent, execute } from "@swmansion/evoca";
+
+configure({ model: "openai:gpt-5.6-luna", maxIterations: 10, store });
+
+const ResearchAgent = defineAgent({
+  name: "ResearchAgent",
+  description: "Researches a topic.",
+  model: "google:gemini-3.5-flash",
+  maxIterations: 5,
+});
+
+await execute(ResearchAgent, "What changed in Node 22?", { sandboxTimeout: 120_000 });
+```
+
+`model` is a `provider:model` string, resolved through the [AI SDK](https://ai-sdk.dev) provider package of that name: `@ai-sdk/openai` comes with Evoca, and `anthropic:...` or `google:...` work once `@ai-sdk/anthropic` or `@ai-sdk/google` is installed. It can also be an AI SDK model object, for [local models](https://ai-sdk.dev/providers/openai-compatible-providers) and custom settings, or a function that answers the request itself, which is how tests script an agent.
+
+| Setting | Default | |
+| --- | --- | --- |
+| `model` | `"openai:gpt-5.6-luna"` | |
+| `maxIterations` | `10` | successful execution steps per turn |
+| `maxRetries` | `3` | consecutive failures before a turn gives up |
+| `sandboxTimeout` | `60_000` | milliseconds per evaluation, tool calls included |
+| `sandboxMaxMemory` | `256_000_000` | bytes per evaluation |
+| `thinkingTimeout` | `300_000` | milliseconds per model request |
+| `bindingScope` | `"turn"` | how long the code's variables live: `"iteration"`, `"turn"` or `"conversation"` |
+| `maxMessageLength` | `40_000` | bytes of one message; longer text is truncated |
+| `maxBindingsBytes` | `10_000_000` | bytes of variables kept between evaluations |
+| `idleTimeout` | `Infinity` | milliseconds without a call before a started agent stops |
+| `maxSubAgents` | `10` | sub-agents one agent runs at once |
+| `subAgentIdleTimeout` | `1_800_000` | milliseconds before an unused sub-agent stops |
+| `toolDocs` | `"inline"` | `"on_demand"` lists tools by summary and leaves the rest to the `Help` tool |
+| `evalGuard`, `sandbox` | none, QuickJS | |
+
+An agent definition also takes `systemPrompt`, `outputSchema` and `actionTypes`.
+
+## Development
+
+```sh
+pnpm install
+pnpm test        # offline suite; the Postgres tests need a local Postgres and are skipped without one
+pnpm test:dist   # builds, then checks the package from dist/
+pnpm test:live   # calls a real model; needs OPENAI_API_KEY
+pnpm typecheck && pnpm lint
+```
+
+## Authors
+
+Evoca is created by Software Mansion, and is a port of [Legion](https://github.com/software-mansion/legion), its agent framework for Elixir.
+
+Since 2012 [Software Mansion](https://swmansion.com) is a software agency with experience in building web and mobile apps as well as complex multimedia solutions. We are Core React Native Contributors, Elixir ecosystem experts, and live streaming and broadcasting technologies specialists. We can help you build your next dream product - [Hire us](https://swmansion.com/contact/projects).
+
+Copyright 2026, [Software Mansion](https://swmansion.com)
+
+## License
+
+MIT License - see [LICENSE](LICENSE) for details.

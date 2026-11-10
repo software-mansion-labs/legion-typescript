@@ -1,0 +1,82 @@
+{
+  "name": "@swmansion/evoca",
+  "version": "0.1.0",
+  "description": "AI agents that live inside your application and get things done by writing code",
+  "license": "MIT",
+  "author": "Software Mansion",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/software-mansion/evoca.git"
+  },
+  "keywords": [
+    "ai",
+    "agents",
+    "llm",
+    "sandbox",
+    "mcp",
+    "code-execution"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/index.d.ts",
+      "default": "./dist/mcp/index.js"
+    },
+    "./postgres": {
+      "types": "./dist/postgres/index.d.ts",
+      "default": "./dist/postgres/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "vitest run",
+    "test:dist": "pnpm run build && node --test test/dist/built.test.mjs",
+    "test:live": "EVOCA_LIVE_TESTS=1 vitest run test/live --disable-console-intercept"
+  },
+  "dependencies": {
+    "@ai-sdk/openai": "^4.0.111",
+    "ai": "^7.0.166",
+    "quickjs-wasi": "^3.6.4"
+  },
+  "peerDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "pg": "^8.11.0"
+  },
+  "peerDependenciesMeta": {
+    "@modelcontextprotocol/sdk": {
+      "optional": true
+    },
+    "pg": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.6",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@types/node": "^22.20.5",
+    "@types/pg": "^8.23.1",
+    "esbuild": "^0.28.2",
+    "pg": "^8.23.1",
+    "typescript": "^7.0.2",
+    "vite": "^6.4.6",
+    "vitest": "^4.1.12",
+    "zod": "^4.6.7"
+  }
+}
