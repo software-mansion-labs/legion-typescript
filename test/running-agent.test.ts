@@ -3,6 +3,7 @@ import {
   AgentAlreadyStartedError,
   AgentMismatchError,
   AgentStoppedError,
+  agentTool,
   configure,
   defineAgent,
   type EvalResult,
@@ -11,10 +12,13 @@ import {
   imageUrl,
   javascriptSandbox,
   lookup,
+  MemoryRateLimiter,
+  MemoryStore,
   type Message,
   RateLimitedError,
   type RunningAgent,
   type Sandbox,
+  type StorePayload,
   start,
   Telemetry,
   type TelemetryEvent,
@@ -1055,6 +1059,121 @@ describe("lifecycle", () => {
   });
 });
 
+describe("abandoned work", () => {
+  // A model request that settles only when its turn is stopped.
+  const hang = (request: { signal?: AbortSignal }) =>
+    new Promise((_resolve, reject) =>
+      request.signal?.addEventListener("abort", () => reject(request.signal?.reason)),
+    );
+  const tokensOf = (payload: StorePayload | undefined) =>
+    (payload?.usage ?? []).reduce((total, entry) => total + (entry.totalTokens ?? 0), 0);
+
+  for (const persistenceFrequency of ["turn", "step"] as const) {
+    test(`a turn its caller gave up on keeps the usage it spent (${persistenceFrequency} persistence)`, async () => {
+      const store = new RecordingStore({ persistenceFrequency });
+      const model = scriptedModel([withTokens(evalAndContinue("1"), 2_000), hang]);
+      const agent = await started(NoToolAgent, { model, store, agentId: uniqueId() });
+
+      await expect(agent.call("work", { timeout: 200 })).rejects.toThrow();
+      const row = await store.get(agent.id);
+      expect(tokensOf(row)).toBe(2_000);
+      expect(row?.status).toBe("idle");
+      expect(row?.conversationState?.executorState).toBeNull();
+    });
+  }
+
+  test("a killed turn is saved as over, with its usage, before stopped resolves", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const model = scriptedModel([withTokens(evalAndContinue("1"), 700), hang]);
+    const agent = await started(NoToolAgent, { model, store, agentId: uniqueId() });
+    const turn = agent.call("work");
+    await eventually(() => model.requests.length === 2);
+
+    agent.kill();
+    await expect(turn).rejects.toThrow(AgentStoppedError);
+    await agent.stopped;
+    const row = await store.get(agent.id);
+    expect(row?.status).toBe("idle");
+    expect(row?.conversationState?.executorState).toBeNull();
+    expect(tokensOf(row)).toBe(700);
+  });
+
+  test("kill does not wait for a model that ignores the signal", async () => {
+    const model = scriptedModel([() => new Promise(() => {})]);
+    const agent = await started(NoToolAgent, { model });
+    const turn = agent.call("work");
+    await eventually(() => model.requests.length === 1);
+
+    agent.kill();
+    await expect(turn).rejects.toThrow(AgentStoppedError);
+    await agent.stopped;
+    expect(lookup(agent.id)).toBeUndefined();
+  });
+
+  test("an eval its caller gave up on is counted and frees its running slot", async () => {
+    const store = new MemoryStore();
+    const rateLimit = {
+      limiter: new MemoryRateLimiter({ store }),
+      rules: [
+        { identity: { user: "eval-abort" }, policy: { windowMs: 60_000, maxRunningAgents: 1 } },
+      ],
+    };
+    const first = await started(SlowAgent, { store, agentId: uniqueId(), rateLimit });
+    await expect(first.eval("return SlowTool.wait(2000)", { timeout: 100 })).rejects.toThrow();
+
+    const row = await store.get(first.id);
+    expect(row?.status).toBe("idle");
+    expect(row?.usage).toEqual([{ at: expect.any(Number), evals: 1, messageIndex: null }]);
+    const second = await started(SlowAgent, { store, agentId: uniqueId(), rateLimit });
+    expect((await second.eval("return 1")).status).toBe("ok");
+  });
+
+  test("a queued call that times out is answered at once and never runs", async () => {
+    const agent = await started(SlowAgent);
+    const busy = agent.eval("return SlowTool.wait(1000)");
+    await sleep(20);
+
+    const before = Date.now();
+    await expect(agent.eval("globalThis.ran = true", { timeout: 50 })).rejects.toThrow();
+    const controller = new AbortController();
+    const queued = agent.call("hi", { signal: controller.signal });
+    controller.abort(new Error("gave up"));
+    await expect(queued).rejects.toThrow("gave up");
+    expect(Date.now() - before).toBeLessThan(500);
+
+    expect((await busy).status).toBe("ok");
+    expect(textOf(await agent.eval("typeof ran"))).toContain('"undefined"');
+  });
+
+  test("sub-agents an abandoned turn started are stopped with it", async () => {
+    const Worker = defineAgent({ name: "AbandonedWorker", description: "Works." });
+    const Parent = defineAgent({
+      name: "AbandoningParent",
+      description: "Delegates.",
+      tools: [agentTool({ agents: [Worker] })],
+    });
+    const model = scriptedModel([
+      evalAndContinue("worker = (await AgentTool.start(AbandonedWorker)).id"),
+      hang,
+    ]);
+    const agent = await started(Parent, { model });
+
+    await expect(agent.call("go", { timeout: 200 })).rejects.toThrow();
+    expect(agent.running).toBe(true);
+    await eventually(() => agent.children.length === 0);
+  });
+
+  test("stopped is announced once, however many times the agent is stopped", async () => {
+    const events = collect("agent.stopped");
+    const agent = await started(NoToolAgent);
+    agent.kill();
+    agent.kill();
+    await agent.stop();
+    await agent.stopped;
+    expect(events.filter((event) => event.metadata.agentId === agent.id)).toHaveLength(1);
+  });
+});
+
 describe("rate limiting", () => {
   const policy = { windowMs: 60_000, maxAgents: 10, maxTokens: 100 };
 
@@ -1137,6 +1256,31 @@ describe("rate limiting", () => {
       reason: "rate_limited",
       violations: ["maxTokens"],
     });
+  });
+
+  test("reopening an old conversation is no new agent for maxAgents", async () => {
+    const store = new MemoryStore();
+    const rateLimit = {
+      limiter: new MemoryRateLimiter({ store }),
+      rules: [{ identity: { user: "reopener" }, policy: { windowMs: 86_400_000, maxAgents: 1 } }],
+    };
+    const yesterday = new Date(Date.now() - 25 * 3_600_000);
+    const chatA = uniqueId("chat-a");
+    await store.save({
+      agentId: chatA,
+      agent: NoToolAgent.name,
+      status: "idle",
+      startedAt: yesterday,
+      rateLimitMetadata: { user: "reopener" },
+    });
+    const model = scriptedModel([returns("b"), returns("a"), returns("b again")]);
+
+    const b = await started(NoToolAgent, { store, agentId: uniqueId("chat-b"), rateLimit, model });
+    expect(await b.call("hello")).toEqual({ status: "ok", result: "b" });
+    const a = await started(NoToolAgent, { store, agentId: chatA, rateLimit, model });
+    expect(await a.call("again")).toEqual({ status: "ok", result: "a" });
+    expect(await b.call("again")).toEqual({ status: "ok", result: "b again" });
+    expect((await store.get(chatA))?.startedAt).toEqual(yesterday);
   });
 
   test("a start without a maxAgents rule is not checked", async () => {

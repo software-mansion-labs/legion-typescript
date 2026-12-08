@@ -1,3 +1,4 @@
+import { abortable } from "./abort.js";
 import { type ActionType, type Agent, type JsonSchema, TEXT_OUTPUT } from "./agent.js";
 import type { AgentConfig } from "./config.js";
 import { formatResult, runEval } from "./eval.js";
@@ -31,6 +32,8 @@ export interface ExecutorRun {
   /** Called after every evaluation result and recoverable error. A failure fails the turn. */
   checkpoint?: (checkpoint: Checkpoint) => Promise<void>;
   signal?: AbortSignal;
+  /** Where the usage entries of the turn's model requests go as they arrive. Default: a new list. */
+  turnUsage?: UsageEntry[];
 }
 
 export interface ExecutorResult {
@@ -126,7 +129,7 @@ export async function runExecutor(run: ExecutorRun): Promise<ExecutorResult> {
   let bindings = run.bindings;
   let iteration = run.executorState?.iteration ?? 0;
   let retries = run.executorState?.retries ?? 0;
-  const turnUsage: UsageEntry[] = [];
+  const turnUsage = run.turnUsage ?? [];
 
   const finished = (outcome: TurnOutcome): ExecutorResult => ({
     outcome,
@@ -185,7 +188,10 @@ export async function runExecutor(run: ExecutorRun): Promise<ExecutorResult> {
 
         let response: Awaited<ReturnType<typeof generateObject>>;
         try {
-          response = await generateObject(config.model, { messages, schema, signal });
+          response = await abortable(
+            generateObject(config.model, { messages, schema, signal }),
+            signal,
+          );
         } catch (error) {
           // The turn itself was stopped: that is not the model failing.
           if (run.signal?.aborted) throw run.signal.reason;

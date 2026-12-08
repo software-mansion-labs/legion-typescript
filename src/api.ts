@@ -85,10 +85,11 @@ export function lookup(agentId: string): RunningAgent | undefined {
  * `vault` differs from the one it was started with: its calls take vault
  * values of their own, with `call`'s `vault` option. Otherwise starts
  * the agent the conversation belongs to - found by the name it was defined
- * under - and, when the conversation stopped mid-turn, finishes that turn in
- * the background: from a saved checkpoint when one exists, or from a prompt
- * with nothing after it. Returns `undefined` when the store has no
- * conversation of a defined agent under that id.
+ * under - and, when its process stopped mid-turn, finishes that turn in the
+ * background: from a saved checkpoint when one exists, or from a prompt with
+ * nothing after it. A turn its caller gave up on, or that was killed, was
+ * saved as over and is not run again. Returns `undefined` when the store has
+ * no conversation of a defined agent under that id.
  *
  * Rate-limit rules and vault values are not saved, so pass them again.
  */
@@ -148,7 +149,8 @@ export type RecoverResult = "recovered" | "already_running" | "not_recoverable";
  */
 export async function recover(agentId: string, options: StartOptions = {}): Promise<RecoverResult> {
   const store = requiredStore(options, "recover");
-  const stored = await store.get(checkedId(agentId));
+  if (liveAgent(checkedId(agentId))) return "already_running";
+  const stored = await store.get(agentId);
   const agent = stored?.agent === undefined ? undefined : definedAgent(stored.agent);
 
   if (

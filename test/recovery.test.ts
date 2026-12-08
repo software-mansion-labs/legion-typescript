@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
   configure,
   defineAgent,
+  execute,
   lookup,
   type Message,
   type RunningAgent,
@@ -97,6 +98,26 @@ async function interrupted(
 }
 
 describe("resume", () => {
+  test("does not run again a call its caller gave up on", async () => {
+    const store = new RecordingStore();
+    script = scriptedModel([
+      (request: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) =>
+          request.signal?.addEventListener("abort", () => reject(request.signal?.reason)),
+        ),
+    ]);
+    const agent = await start(RecoverableAgent, { store, agentId: uniqueId() });
+    await expect(agent.call("email the board", { timeout: 100 })).rejects.toThrow();
+    await agent.stop();
+    expect((await store.get(agent.id))?.status).toBe("idle");
+
+    script = scriptedModel([]);
+    const resumed = (await resume(agent.id, { store })) as RunningAgent;
+    running.push(resumed);
+    await sleep(50);
+    expect(script.requests).toHaveLength(0);
+  });
+
   test("returns the live agent while one owns the id", async () => {
     const store = new RecordingStore();
     const agent = await start(RecoverableAgent, { store, agentId: uniqueId() });
@@ -278,6 +299,52 @@ describe("recover", () => {
     expect(await agent.eval("return [x, typeof y]")).toMatchObject({
       text: expect.stringContaining('"undefined"'),
     });
+    expect(script.requests).toHaveLength(0);
+  });
+
+  test("a normal start over a crashed run ends that turn, so nothing finishes it later", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const agentId = await interrupted(store);
+    script = scriptedModel([]);
+
+    const agent = await start(RecoverableAgent, { store, agentId });
+    running.push(agent as RunningAgent);
+    const row = await store.get(agentId);
+    expect(row?.status).toBe("idle");
+    expect(row?.conversationState?.executorState).toBeNull();
+    await agent.stop();
+
+    expect(await recoverInterrupted({ stores: [store], scanLimit: 10 })).toEqual([]);
+    expect(script.requests).toHaveLength(0);
+  });
+
+  test("a run that was killed, or whose start signal aborted, is not finished at the next boot", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const hang = (request: { signal?: AbortSignal }) =>
+      new Promise((_resolve, reject) =>
+        request.signal?.addEventListener("abort", () => reject(request.signal?.reason)),
+      );
+    script = scriptedModel([evalAndContinue("x = 1"), hang, hang]);
+
+    const killed = await start(RecoverableAgent, { store, agentId: uniqueId() });
+    const turn = killed.call("deploy");
+    await eventually(() => script.requests.length === 2);
+    killed.kill();
+    await turn.catch(() => {});
+    await killed.stopped;
+
+    const controller = new AbortController();
+    const pending = execute(RecoverableAgent, "email the board", {
+      store,
+      agentId: uniqueId(),
+      signal: controller.signal,
+    });
+    await eventually(() => script.requests.length === 3);
+    controller.abort(new Error("client disconnected"));
+    await expect(pending).rejects.toThrow("client disconnected");
+
+    script = scriptedModel([]);
+    expect(await recoverInterrupted({ stores: [store], scanLimit: 10 })).toEqual([]);
     expect(script.requests).toHaveLength(0);
   });
 
