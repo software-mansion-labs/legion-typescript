@@ -166,7 +166,7 @@ await execute(ResearchAgent, "What changed in Node 22?", { sandboxTimeout: 120_0
 | `maxMessageLength` | `40_000` | bytes of one message; longer text is truncated |
 | `maxBindingsBytes` | `10_000_000` | bytes of variables kept between evaluations |
 | `idleTimeout` | `Infinity` | milliseconds without a call before a started agent stops |
-| `maxSubAgents` | `10` | sub-agents one agent runs at once |
+| `maxSubAgents` | `10` | sub-agents one agent runs at once, long-lived ones and one-shot tasks alike |
 | `subAgentIdleTimeout` | `1_800_000` | milliseconds before an unused sub-agent stops |
 | `toolDocs` | `"inline"` | `"on_demand"` lists tools by summary and leaves the rest to the `Help` tool |
 | `evalGuard`, `sandbox` | none, QuickJS | |

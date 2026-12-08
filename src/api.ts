@@ -241,21 +241,31 @@ export type ParallelResult =
  *       [AnalysisAgent, "Summarize market trends"],
  *     ]);
  *
- * With a `timeout` or `signal`, giving up stops every run and rejects.
+ * With a `timeout` or `signal`, giving up stops every run and rejects. A run
+ * that throws stops the others too, and the call rejects with its error once
+ * they have stopped, so no run goes on unobserved.
  */
 export async function parallel(
   tasks: readonly Task[],
   options: CallOptions = {},
 ): Promise<ParallelResult> {
-  const signals = [
+  const firstFailure = new AbortController();
+  const signal = AbortSignal.any([
+    firstFailure.signal,
     ...(options.signal ? [options.signal] : []),
     ...(options.timeout === undefined ? [] : [AbortSignal.timeout(options.timeout)]),
-  ];
-  const signal = signals.length > 0 ? AbortSignal.any(signals) : undefined;
+  ]);
 
-  const results = await Promise.all(
-    tasks.map(([agent, task]) => execute(agent, task, { signal, vault: options.vault })),
+  const settled = await Promise.allSettled(
+    tasks.map(([agent, task]) =>
+      execute(agent, task, { signal, vault: options.vault }).catch((error: unknown) => {
+        firstFailure.abort(error);
+        throw error;
+      }),
+    ),
   );
+  if (firstFailure.signal.aborted) throw firstFailure.signal.reason;
+  const results = settled.map((outcome) => (outcome as PromiseFulfilledResult<TurnResult>).value);
   const cancelled = results.find((result) => result.status === "cancel");
   if (cancelled) return cancelled;
   return { status: "ok", result: results.map((result) => (result as { result: unknown }).result) };

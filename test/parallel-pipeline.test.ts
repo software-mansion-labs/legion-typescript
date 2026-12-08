@@ -1,6 +1,13 @@
 import { describe, expect, test } from "vitest";
-import { andThen, defineAgent, type ModelRequest, parallel, pipeline } from "../src/index.js";
-import { returns } from "./support/scripted-model.js";
+import {
+  andThen,
+  defineAgent,
+  defineTool,
+  type ModelRequest,
+  parallel,
+  pipeline,
+} from "../src/index.js";
+import { evalAndContinue, returns } from "./support/scripted-model.js";
 import { sleep } from "./support/stores.js";
 
 const lastUserMessage = (request: ModelRequest) => String(request.messages.at(-1)?.content);
@@ -26,8 +33,7 @@ const StuckAgent = defineAgent({
 });
 
 describe("parallel", () => {
-  test("collects every agent's result in task order, running them at once", async () => {
-    const started = Date.now();
+  test("collects every agent's result in task order", async () => {
     const outcome = await parallel([
       [ResearchAgent, "first"],
       [WriterAgent, "second"],
@@ -38,7 +44,72 @@ describe("parallel", () => {
       status: "ok",
       result: ["ResearchAgent: first", "WriterAgent: second", "ResearchAgent: third"],
     });
-    expect(Date.now() - started).toBeLessThan(170);
+  });
+
+  test("runs the agents at once", async () => {
+    // Each run waits for all three to have asked their model, which a run
+    // one after another never does.
+    let arrived = 0;
+    let everyoneArrived = () => {};
+    const together = new Promise<void>((resolve) => {
+      everyoneArrived = resolve;
+    });
+    const Meeting = defineAgent({
+      name: "MeetingAgent",
+      description: "Waits for the others.",
+      model: async () => {
+        if (++arrived === 3) everyoneArrived();
+        await Promise.race([together, sleep(2_000)]);
+        return { object: returns(arrived) };
+      },
+    });
+
+    expect(
+      await parallel([
+        [Meeting, "a"],
+        [Meeting, "b"],
+        [Meeting, "c"],
+      ]),
+    ).toEqual({ status: "ok", result: [3, 3, 3] });
+  });
+
+  test("a run that throws stops the others before the call rejects", async () => {
+    const effects: string[] = [];
+    const Effect = defineTool({
+      name: "Effect",
+      description: "record(text)",
+      functions: { record: (text: string) => void effects.push(text) },
+    });
+    let stopped = false;
+    const Slow = defineAgent({
+      name: "SlowChargingAgent",
+      description: "Charges a card, slowly.",
+      tools: [Effect],
+      model: async (request) => {
+        await sleep(150);
+        stopped = request.signal?.aborted ?? false;
+        return { object: evalAndContinue('Effect.record("charged the card")') };
+      },
+    });
+    // Fails while the other run waits on its model.
+    const Broken = defineAgent({
+      name: "KeylessAgent",
+      description: "Has no API key.",
+      model: async () => {
+        await sleep(50);
+        throw Object.assign(new Error("no API key"), { name: "AI_LoadAPIKeyError" });
+      },
+    });
+
+    await expect(
+      parallel([
+        [Slow, "charge"],
+        [Broken, "x"],
+      ]),
+    ).rejects.toThrow("no API key");
+    await sleep(250);
+    expect(stopped).toBe(true);
+    expect(effects).toEqual([]);
   });
 
   test("returns the cancellation if any agent is cancelled", async () => {

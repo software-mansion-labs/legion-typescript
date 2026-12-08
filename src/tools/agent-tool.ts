@@ -22,8 +22,10 @@ export interface AgentToolOptions {
  * sub-agent that keeps its conversation, for `call`, `cast` and `stop`.
  *
  * Two settings of the starting agent bound its sub-agents: `maxSubAgents`
- * (how many long-lived ones run at once, and how many tasks one `parallel`
- * takes) and `subAgentIdleTimeout`. Blocking calls run inside the parent's
+ * (how many run at once: long-lived ones, and the tasks of `call` and
+ * `parallel` still running) and `subAgentIdleTimeout`. A long-lived
+ * sub-agent also takes only a few messages queued at a time. Blocking calls
+ * run inside the parent's
  * evaluation, so a whole sub-agent run counts against the parent's
  * `sandboxTimeout` and is stopped with it - raise it for agents that
  * delegate.
@@ -53,8 +55,14 @@ export function agentTool(options: AgentToolOptions): Tool {
     functions: {
       async call(target: unknown, task: unknown): Promise<TurnResult> {
         const signal = currentScope().signal;
-        if (typeof target === "string") return owned(target).call(task, { signal });
-        return execute(checkAllowed(target), task, { signal });
+        if (typeof target === "string") return queueable(owned(target)).call(task, { signal });
+        const agent = checkAllowed(target);
+        const release = reserve(owner(), 1);
+        try {
+          return await execute(agent, task, { signal });
+        } finally {
+          release();
+        }
       },
 
       async parallel(tasks: unknown, timeout?: number): Promise<ParallelResult> {
@@ -67,14 +75,19 @@ export function agentTool(options: AgentToolOptions): Tool {
         const pairs = (tasks as [unknown, unknown][]).map(
           ([agent, task]) => [checkAllowed(agent), task] as const,
         );
-        const { maxSubAgents } = owner();
-        if (pairs.length > maxSubAgents) {
+        const scope = owner();
+        if (pairs.length > scope.maxSubAgents) {
           throw new RangeError(
             `parallel got ${pairs.length} tasks, more than this agent may run at once ` +
-              `(maxSubAgents is ${maxSubAgents}); split them across calls`,
+              `(maxSubAgents is ${scope.maxSubAgents}); split them across calls`,
           );
         }
-        return parallel(pairs, { signal: currentScope().signal, timeout });
+        const release = reserve(scope, pairs.length);
+        try {
+          return await parallel(pairs, { signal: currentScope().signal, timeout });
+        } finally {
+          release();
+        }
       },
 
       async start(
@@ -83,12 +96,8 @@ export function agentTool(options: AgentToolOptions): Tool {
       ): Promise<{ status: "ok"; id: string } | Extract<TurnResult, { reason: "rate_limited" }>> {
         const agent = checkAllowed(target);
         const scope = owner();
-        const running = scope.runningAgent.children.length;
-        if (running >= scope.maxSubAgents) {
-          throw new RangeError(
-            `this agent already runs ${running} sub-agents, as many as it may (maxSubAgents); stop one with AgentTool.stop first`,
-          );
-        }
+        const signal = currentScope().signal;
+        const release = reserve(scope, 1);
 
         let child: RunningAgent;
         try {
@@ -98,6 +107,14 @@ export function agentTool(options: AgentToolOptions): Tool {
             return { status: "cancel", reason: "rate_limited", violations: error.violations };
           }
           throw error;
+        } finally {
+          release();
+        }
+        // The evaluation that asked for it is over, and with it the only
+        // code that could learn the id.
+        if (signal?.aborted) {
+          child.kill();
+          throw signal.reason;
         }
         scope.runningAgent.adopt(child);
         if (task !== undefined) child.cast(task);
@@ -105,7 +122,7 @@ export function agentTool(options: AgentToolOptions): Tool {
       },
 
       cast(id: string, message: unknown): void {
-        owned(id).cast(message);
+        queueable(owned(id)).cast(message);
       },
 
       async stop(id: string): Promise<void> {
@@ -113,6 +130,40 @@ export function agentTool(options: AgentToolOptions): Tool {
       },
     },
   });
+}
+
+// Sub-agents being started, and one-shot tasks still running, per parent.
+// Taken before the first await, so calls racing for the last slot cannot
+// all get it.
+const reserved = new WeakMap<RunningAgent<unknown>, number>();
+
+function reserve(scope: AgentScope, count: number): () => void {
+  const parent = scope.runningAgent;
+  const inUse = parent.children.length + (reserved.get(parent) ?? 0);
+  if (inUse + count > scope.maxSubAgents) {
+    throw new RangeError(
+      `this agent already runs ${inUse} sub-agents and may run ${scope.maxSubAgents} at once (maxSubAgents); ` +
+        "await the calls under way, or stop a long-lived one with AgentTool.stop",
+    );
+  }
+  reserved.set(parent, (reserved.get(parent) ?? 0) + count);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    reserved.set(parent, (reserved.get(parent) ?? 0) - count);
+  };
+}
+
+const MAX_QUEUED_MESSAGES = 10;
+
+function queueable(child: RunningAgent): RunningAgent {
+  if (child.queued >= MAX_QUEUED_MESSAGES) {
+    throw new RangeError(
+      `this sub-agent already has ${child.queued} messages waiting, as many as it takes; await its replies with AgentTool.call before sending more`,
+    );
+  }
+  return child;
 }
 
 function owner(): AgentScope {
@@ -214,6 +265,7 @@ A later execution continues the same conversation:
     await AgentTool.cast(writer, "Also drop the marketing line.");
     return (await AgentTool.call(writer, "Tighten the second paragraph.")).result;
 
-Only a few run at once: \`await AgentTool.stop(writer)\` one you are done with.
+Only a few sub-agents run at once, counting the tasks of \`call\` and
+\`parallel\` under way: \`await AgentTool.stop(writer)\` one you are done with.
 One left without messages for a while stops on its own.`;
 }

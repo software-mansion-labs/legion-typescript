@@ -46,9 +46,9 @@ export interface AgentConfig {
   maxBindingsBytes: number;
   /** Milliseconds without a call after which the agent stops. Default `Infinity`. */
   idleTimeout: number;
-  /** Long-lived sub-agents this agent may run at once, and tasks per `AgentTool.parallel`. Default 10. */
+  /** Sub-agents this agent may run at once: long-lived ones, and `AgentTool` tasks under way. Default 10. */
   maxSubAgents: number;
-  /** Milliseconds without a message after which such a sub-agent stops. Default thirty minutes. */
+  /** Milliseconds without a message after which a long-lived sub-agent stops. Default thirty minutes. */
   subAgentIdleTimeout: number;
   /**
    * `"inline"` embeds every tool's description in the system prompt,

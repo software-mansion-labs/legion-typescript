@@ -190,6 +190,7 @@ export class RunningAgent<Output = unknown> {
   #baseBindings: unknown;
   #usage: UsageEntry[] | undefined;
   #tail: Promise<unknown> = Promise.resolve();
+  #queued = 0;
   #busy = false;
   #closed = false;
   #announced = false;
@@ -384,6 +385,10 @@ export class RunningAgent<Output = unknown> {
    * outlive turns, since its id goes with them.
    */
   adopt(child: RunningAgent<unknown>): void {
+    if (this.#finalized) {
+      child.kill();
+      return;
+    }
     this.#children.add(child);
     void child.stopped.then(() => this.#children.delete(child));
   }
@@ -391,6 +396,11 @@ export class RunningAgent<Output = unknown> {
   /** @internal The agent's own vault values, as its start gave them. */
   get vault(): Readonly<Record<string, unknown>> {
     return this.#vault;
+  }
+
+  /** @internal Calls waiting for the one under way, if any, to finish. */
+  get queued(): number {
+    return this.#queued;
   }
 
   /** @internal The live agents this one adopted. */
@@ -525,8 +535,10 @@ export class RunningAgent<Output = unknown> {
     };
 
     let started = false;
+    this.#queued++;
     const turn = this.#tail.then(async () => {
       started = true;
+      this.#queued--;
       if (this.#closed) throw this.#lifetime.signal.reason ?? new AgentStoppedError(this.id);
       // The caller gave up while the call waited: run now, it would act for
       // nobody, and the caller's retry would run it again.

@@ -408,6 +408,125 @@ describe("long-lived sub-agents", () => {
   });
 });
 
+describe("the sub-agent budget", () => {
+  // Store reads take a while, as with Postgres, so concurrent starts overlap.
+  class SlowStore extends MemoryStore {
+    constructor(readonly delay: number) {
+      super();
+    }
+
+    override async get(agentId: string) {
+      await sleep(this.delay);
+      return super.get(agentId);
+    }
+  }
+
+  const busy = { now: 0, peak: 0 };
+  const BusyChildAgent = defineAgent({
+    name: "BudgetChildAgent",
+    description: "Takes a while.",
+    model: async () => {
+      busy.now++;
+      busy.peak = Math.max(busy.peak, busy.now);
+      await sleep(50);
+      busy.now--;
+      return { object: returns("done") };
+    },
+  });
+  const WaitingChildAgent = defineAgent({
+    name: "WaitingChildAgent",
+    description: "Waits until stopped.",
+    model: (request) =>
+      new Promise((_resolve, reject) =>
+        request.signal?.addEventListener("abort", () => reject(request.signal?.reason)),
+      ),
+  });
+  const BudgetOwnerAgent = defineAgent({
+    name: "BudgetOwnerAgent",
+    description: "Delegates a lot.",
+    tools: [agentTool({ agents: [ChildAgent, BusyChildAgent, WaitingChildAgent] })],
+    bindingScope: "conversation",
+    maxSubAgents: 2,
+  });
+  const statuses = `(outcomes) => outcomes.map((outcome) => outcome.status === "fulfilled" ? "ok" : outcome.reason.message).sort()`;
+
+  beforeEach(() => {
+    busy.now = 0;
+    busy.peak = 0;
+  });
+
+  test("starts racing for the last slots cannot run more than maxSubAgents", async () => {
+    const agent = await owner(BudgetOwnerAgent, { store: new SlowStore(5) });
+    const text = textOf(
+      await agent.eval(
+        `return (${statuses})(await Promise.allSettled(Array.from({ length: 8 }, () => AgentTool.start(ChildAgent))))`,
+      ),
+    );
+
+    const outcomes = resultValue(text) as string[];
+    expect(outcomes.filter((outcome) => outcome === "ok")).toHaveLength(2);
+    expect(
+      outcomes.filter((outcome) => outcome.includes("already runs 2 sub-agents")),
+    ).toHaveLength(6);
+    expect(agent.children).toHaveLength(2);
+  });
+
+  test("one-shot calls and parallel tasks count against maxSubAgents while they run", async () => {
+    const agent = await owner(BudgetOwnerAgent);
+    const text = textOf(
+      await agent.eval(
+        `return (${statuses})(await Promise.allSettled(Array.from({ length: 6 }, () => AgentTool.call(BudgetChildAgent, "go"))))`,
+      ),
+    );
+    const outcomes = resultValue(text) as string[];
+    expect(outcomes.filter((outcome) => outcome === "ok")).toHaveLength(2);
+    expect(busy.peak).toBe(2);
+
+    await agent.eval("kept = (await AgentTool.start(ChildAgent)).id");
+    expect(
+      textOf(await agent.eval('return AgentTool.parallel([[ChildAgent, "a"], [ChildAgent, "b"]])')),
+    ).toContain("already runs 1 sub-agents and may run 2 at once");
+    expect(
+      resultValue(textOf(await agent.eval('return AgentTool.call(ChildAgent, "one more")'))),
+    ).toEqual({ status: "ok", result: "turn 1" });
+  });
+
+  test("a sub-agent whose start ends after the evaluation that asked for it is stopped", async () => {
+    const store = new SlowStore(150);
+    const agent = await owner(BudgetOwnerAgent, { store });
+    expect(textOf(await agent.eval("AgentTool.start(ChildAgent); return 1"))).toContain("1");
+
+    await eventually(async () => (await store.list(10)).some((row) => row.agent === "ChildAgent"));
+    const child = (await store.list(10)).find((row) => row.agent === "ChildAgent");
+    await eventually(() => lookup(child?.agentId as string) === undefined);
+    expect(agent.children).toEqual([]);
+  });
+
+  test("a long-lived sub-agent takes only a few queued messages", async () => {
+    const agent = await owner(BudgetOwnerAgent);
+    const text = textOf(
+      await agent.eval(`
+        const waiting = (await AgentTool.start(WaitingChildAgent)).id;
+        let sent = 0;
+        try {
+          for (let index = 0; index < 50; index++) {
+            await AgentTool.cast(waiting, "message " + index);
+            sent++;
+          }
+        } catch (error) {
+          return [sent, error.message];
+        }
+        return [sent];
+      `),
+    );
+
+    const [sent, error] = resultValue(text) as [number, string];
+    expect(sent).toBe(11);
+    expect(error).toContain("already has 10 messages waiting");
+    expect(agent.children[0]?.queued).toBe(10);
+  });
+});
+
 test("is left out over MCP and documents the agents it may reach", () => {
   const tool = agentTool({ agents: [ChildAgent] });
   expect(tool.mcp).toBe(false);
