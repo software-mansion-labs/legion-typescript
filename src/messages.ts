@@ -71,14 +71,27 @@ function base64(data: Uint8Array | string): string {
   return typeof data === "string" ? data : Buffer.from(data).toString("base64");
 }
 
-const PART_TYPES = new Set(["text", "image", "image_url", "file"]);
-
+// A part by its whole shape, so an object of the application's that only
+// happens to have a `type` of "text" is rendered as data, not sent as a part.
 function isContentPart(value: unknown): value is ContentPart {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    PART_TYPES.has((value as { type?: unknown }).type as string)
-  );
+  if (typeof value !== "object" || value === null) return false;
+  const part = value as Record<string, unknown>;
+  switch (part.type) {
+    case "text":
+      return typeof part.text === "string";
+    case "image_url":
+      return typeof part.url === "string";
+    case "image":
+      return typeof part.data === "string" && typeof part.mediaType === "string";
+    case "file":
+      return (
+        typeof part.data === "string" &&
+        typeof part.mediaType === "string" &&
+        (part.filename === undefined || typeof part.filename === "string")
+      );
+    default:
+      return false;
+  }
 }
 
 /**

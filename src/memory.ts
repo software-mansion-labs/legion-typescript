@@ -16,19 +16,34 @@ interface Row extends StorePayload {
   updatedAt: number;
 }
 
-const rowsOf = new WeakMap<MemoryStore, Map<string, Row>>();
+interface Table {
+  rows: Map<string, Row>;
+  maxConversations: number;
+}
+
+const tables = new WeakMap<MemoryStore, Table>();
 
 /**
  * A store that keeps conversations in this process. For tests, development
  * and single-process applications that do not need conversations to outlive
  * a restart.
+ *
+ * It keeps `maxConversations` (default 10 000): past that, saving one drops
+ * the conversation saved longest ago whose agent is not running, along with
+ * what `MemoryRateLimiter` counted for it.
  */
 export class MemoryStore implements Store {
   readonly persistenceFrequency: PersistenceFrequency;
 
-  constructor(options: { persistenceFrequency?: PersistenceFrequency } = {}) {
+  constructor(
+    options: { persistenceFrequency?: PersistenceFrequency; maxConversations?: number } = {},
+  ) {
     this.persistenceFrequency = options.persistenceFrequency ?? "turn";
-    rowsOf.set(this, new Map());
+    const maxConversations = options.maxConversations ?? 10_000;
+    if (!(maxConversations >= 1)) {
+      throw new RangeError(`expected maxConversations to be at least 1, got: ${maxConversations}`);
+    }
+    tables.set(this, { rows: new Map(), maxConversations });
   }
 
   async get(agentId: string): Promise<StorePayload | undefined> {
@@ -48,7 +63,7 @@ export class MemoryStore implements Store {
     const defined = Object.fromEntries(
       Object.entries(structuredClone(update)).filter(([, value]) => value !== undefined),
     );
-    rows(this).set(update.agentId, {
+    put(this, {
       status: "idle",
       usage: [],
       ...existing,
@@ -61,13 +76,28 @@ export class MemoryStore implements Store {
   async claimRecovery(agentId: string): Promise<boolean> {
     const row = rows(this).get(agentId);
     if (row?.status !== "running") return false;
-    rows(this).set(agentId, { ...row, status: "idle", updatedAt: Date.now() });
+    put(this, { ...row, status: "idle", updatedAt: Date.now() });
     return true;
   }
 }
 
 function rows(store: MemoryStore): Map<string, Row> {
-  return rowsOf.get(store) as Map<string, Row>;
+  return (tables.get(store) as Table).rows;
+}
+
+// Rows are kept in the order they were last written, so the first one not
+// running is the one saved longest ago.
+function put(store: MemoryStore, row: Row): void {
+  const table = tables.get(store) as Table;
+  table.rows.delete(row.agentId as string);
+  table.rows.set(row.agentId as string, row);
+  if (table.rows.size <= table.maxConversations) return;
+  for (const [agentId] of table.rows) {
+    if (agentId !== row.agentId && !isRunning(agentId)) {
+      table.rows.delete(agentId);
+      return;
+    }
+  }
 }
 
 function payload(row: Row): StorePayload {
@@ -108,14 +138,14 @@ export class MemoryRateLimiter implements RateLimiter {
       updatedAt: previous?.updatedAt ?? now,
     };
     if (rules.some((rule) => rule.policy.maxRunningAgents !== undefined)) row.status = "running";
-    table.set(agentId, row);
+    put(this.#store, row);
 
     for (const rule of rules) {
       const usage = measure(table, rule.identity, rule.policy, now);
       const violations = findViolations(usage, rule.policy);
       if (violations.length > 0) {
         // A denied call counts for nothing: put back what was there.
-        if (previous) table.set(agentId, previous);
+        if (previous) put(this.#store, previous);
         else table.delete(agentId);
         throw new RateLimitExceededError(agentId, rule.identity, rule.policy, usage, violations);
       }

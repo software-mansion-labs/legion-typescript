@@ -7,8 +7,8 @@
 // neither is there, what always is are the tool's functions themselves:
 // their text, and the doc comment above each one if the build kept it.
 
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 export interface CallSite {
   file: string;
@@ -105,10 +105,15 @@ function isTypeScript(file: string): boolean {
 }
 
 // The file a compiled definition came from: the source map names it, and
-// carries its text or points at it on disk.
+// carries its text or points at it on disk. A map can name any path, and
+// what is read reaches the model, so only the source files of the package
+// the compiled file belongs to are read from disk.
 function originalSource(site: CallSite, fileText: string): ToolSource | undefined {
   const reference = /\/\/[#@] sourceMappingURL=(\S+)\s*$/.exec(fileText)?.[1];
   if (!reference) return undefined;
+  const root = packageRoot(site.file);
+  const readable = (path: string, extension: RegExp) =>
+    root !== undefined && inside(root, path) && extension.test(path);
 
   let mapText: string | undefined;
   let mapDirectory = dirname(site.file);
@@ -118,7 +123,7 @@ function originalSource(site: CallSite, fileText: string): ToolSource | undefine
   } else {
     const mapPath = resolve(mapDirectory, decodeURIComponent(reference));
     mapDirectory = dirname(mapPath);
-    mapText = readText(mapPath);
+    if (readable(mapPath, /\.map$/)) mapText = readText(mapPath);
   }
   if (mapText === undefined) return undefined;
 
@@ -134,12 +139,27 @@ function originalSource(site: CallSite, fileText: string): ToolSource | undefine
   const sourceName = index === undefined ? undefined : sources[index];
   if (index === undefined || !sourceName) return undefined;
 
+  const sourcePath = resolve(mapDirectory, map.sourceRoot ?? "", sourceName);
   const text =
     map.sourcesContent?.[index] ??
-    readText(resolve(mapDirectory, map.sourceRoot ?? "", sourceName));
+    (readable(sourcePath, SOURCE_FILE) ? readText(sourcePath) : undefined);
   if (!text) return undefined;
 
   return { text: text.trim(), language: isTypeScript(sourceName) ? "ts" : "js" };
+}
+
+const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
+
+function packageRoot(file: string): string | undefined {
+  for (let directory = dirname(file); ; directory = dirname(directory)) {
+    if (existsSync(join(directory, "package.json"))) return directory;
+    if (dirname(directory) === directory) return undefined;
+  }
+}
+
+function inside(root: string, path: string): boolean {
+  const fromRoot = relative(root, path);
+  return fromRoot !== "" && !fromRoot.startsWith("..") && !isAbsolute(fromRoot);
 }
 
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

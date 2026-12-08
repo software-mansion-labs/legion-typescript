@@ -251,6 +251,16 @@ describe("message shapes", () => {
     await agent.call(42);
     expect(model.told[1]).toBe("42");
   });
+
+  test("an object that only has a part's type is data, not a part", async () => {
+    const model = scriptedModel([returns("ok"), returns("ok")]);
+    const agent = await started(NoToolAgent, { model });
+
+    await agent.call({ type: "text", body: "a domain object" });
+    expect(JSON.parse(model.told[0] as string)).toEqual({ type: "text", body: "a domain object" });
+    await agent.call([text("look"), { type: "image", url: "not an image part" }]);
+    expect(typeof model.told[1]).toBe("string");
+  });
 });
 
 describe("maxMessageLength", () => {

@@ -1,6 +1,6 @@
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { describe, expect, test } from "vitest";
 import { defineTool, javascriptSandbox } from "../src/index.js";
 import { firstSentence } from "../src/tool.js";
@@ -87,6 +87,41 @@ describe("source without the original file", () => {
       );
     } finally {
       rmSync(path);
+    }
+  });
+});
+
+describe("source maps", () => {
+  test("only a source file of the compiled file's package is read from disk", () => {
+    const root = mkdtempSync(join(tmpdir(), "evoca-package-"));
+    const outside = mkdtempSync(join(tmpdir(), "evoca-outside-"));
+    try {
+      writeFileSync(join(root, "package.json"), "{}");
+      mkdirSync(join(root, "src"));
+      mkdirSync(join(root, "dist"));
+      writeFileSync(join(root, "src", "tool.ts"), "// the original\nexport const Tool = 1;");
+      writeFileSync(join(root, ".env"), "SECRET=1");
+      writeFileSync(join(outside, "secret.ts"), "// someone else's file");
+      const compiled = join(root, "dist", "tool.js");
+      writeFileSync(compiled, "export const Tool = 1;\n//# sourceMappingURL=tool.js.map");
+      const describeWith = (source: string) => {
+        writeFileSync(
+          `${compiled}.map`,
+          JSON.stringify({ version: 3, sources: [source], mappings: "AAAA" }),
+        );
+        const add = (first: number, second: number) => first + second;
+        return toolSource("Tool", { add }, { file: compiled, line: 1, column: 1 }).text;
+      };
+
+      expect(describeWith("../src/tool.ts")).toContain("// the original");
+      expect(describeWith("../.env")).not.toContain("SECRET");
+      expect(describeWith(relative(join(root, "dist"), join(outside, "secret.ts")))).not.toContain(
+        "someone else's file",
+      );
+      expect(describeWith("../../../../../../../../../../etc/hosts")).toContain('"add"');
+    } finally {
+      rmSync(root, { recursive: true });
+      rmSync(outside, { recursive: true });
     }
   });
 });

@@ -68,6 +68,20 @@ describe("HumanTool.ask", () => {
     });
   });
 
+  test("the timeout tells the handler to take the question back", async () => {
+    let withdrawn: unknown;
+    const handler = (_question: string, context: { signal: AbortSignal | undefined }) =>
+      new Promise<string>(() => {
+        context.signal?.addEventListener("abort", () => {
+          withdrawn = context.signal?.reason;
+        });
+      });
+    const agent = await start(asking({ handler, timeout: 50 }));
+    await agent.eval('return HumanTool.ask("anyone?")');
+    await agent.stop();
+    expect(String(withdrawn)).toContain("timed out waiting for human response after 50ms");
+  });
+
   test("the sandbox timeout still applies while it waits", async () => {
     const agent = await start(asking({ handler: () => new Promise(() => {}) }), {
       sandboxTimeout: 100,

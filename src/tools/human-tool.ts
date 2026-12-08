@@ -1,8 +1,13 @@
+import { abortable } from "../abort.js";
 import { defineTool, type Tool } from "../tool.js";
 import { currentScope } from "../vault.js";
 
 export interface HumanToolOptions {
-  /** Puts the question in front of a person and resolves to their answer. */
+  /**
+   * Puts the question in front of a person and resolves to their answer.
+   * `signal` aborts when the evaluation is over or `timeout` passes: take the
+   * question back then.
+   */
   handler: (
     question: string,
     context: { agentId: string | undefined; signal: AbortSignal | undefined },
@@ -53,21 +58,28 @@ Only works under \`eval_and_continue\` - the answer comes back to you as the eva
           );
         }
 
-        const answer = Promise.resolve(
-          options.handler(question, { agentId: scope.agent?.agentId, signal: scope.signal }),
-        );
-        if (options.timeout === undefined) return answer;
+        if (options.timeout === undefined) {
+          return options.handler(question, { agentId: scope.agent?.agentId, signal: scope.signal });
+        }
 
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const expired = new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(
-            () =>
-              reject(new Error(`timed out waiting for human response after ${options.timeout}ms`)),
-            options.timeout,
-          );
-        });
+        const expiry = new AbortController();
+        const timer = setTimeout(
+          () =>
+            expiry.abort(
+              new Error(`timed out waiting for human response after ${options.timeout}ms`),
+            ),
+          options.timeout,
+        );
+        const signal = scope.signal
+          ? AbortSignal.any([scope.signal, expiry.signal])
+          : expiry.signal;
         try {
-          return await Promise.race([answer, expired]);
+          return await abortable(
+            Promise.resolve().then(() =>
+              options.handler(question, { agentId: scope.agent?.agentId, signal }),
+            ),
+            expiry.signal,
+          );
         } finally {
           clearTimeout(timer);
         }
