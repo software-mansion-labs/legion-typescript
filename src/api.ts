@@ -4,6 +4,7 @@ import { inspect, isWellFormedText } from "./messages.js";
 import { liveAgent } from "./registry.js";
 import {
   AgentAlreadyStartedError,
+  AgentMismatchError,
   type CallOptions,
   RateLimitedError,
   RunningAgent,
@@ -12,7 +13,7 @@ import {
   unfinishedTurn,
 } from "./running-agent.js";
 import type { Store } from "./store.js";
-import { currentScope } from "./vault.js";
+import { currentScope, withoutReservedKeys } from "./vault.js";
 
 /**
  * Starts a long-lived agent that keeps its conversation across calls.
@@ -41,7 +42,9 @@ export async function start<Output>(
  * Starts a temporary agent, waits for the turn, then stops it. Takes the
  * options of `start`, so a one-off run can continue and save a conversation
  * with `store` and `agentId`. When a live agent already owns that id, the
- * task goes to it instead and it is left running.
+ * task goes to it instead, with `vault` for that call only, and it is left
+ * running; it throws `AgentMismatchError` when that agent runs another
+ * definition.
  */
 export async function execute<Output>(
   agent: Agent<Output>,
@@ -53,7 +56,9 @@ export async function execute<Output>(
     running = await start(agent, options);
   } catch (error) {
     if (error instanceof AgentAlreadyStartedError) {
-      return (error.agent as RunningAgent<Output>).call(task, { signal: options.signal });
+      const live = error.agent as RunningAgent<Output>;
+      if (live.agent !== agent) throw new AgentMismatchError(live.id, live.agent.name);
+      return live.call(task, { signal: options.signal, vault: options.vault });
     }
     if (error instanceof RateLimitedError) {
       return { status: "cancel", reason: "rate_limited", violations: error.violations };
@@ -76,7 +81,9 @@ export function lookup(agentId: string): RunningAgent | undefined {
 /**
  * Brings a saved conversation back as a running agent.
  *
- * Returns the live agent when one already owns `agentId`. Otherwise starts
+ * Returns the live agent when one already owns `agentId`, and throws when
+ * `vault` differs from the one it was started with: its calls take vault
+ * values of their own, with `call`'s `vault` option. Otherwise starts
  * the agent the conversation belongs to - found by the name it was defined
  * under - and, when the conversation stopped mid-turn, finishes that turn in
  * the background: from a saved checkpoint when one exists, or from a prompt
@@ -91,7 +98,7 @@ export async function resume(
 ): Promise<RunningAgent | undefined> {
   const store = requiredStore(options, "resume");
   const live = liveAgent(checkedId(agentId));
-  if (live) return live;
+  if (live) return withVault(live, options.vault);
 
   const stored = await store.get(agentId);
   const agent = stored?.agent === undefined ? undefined : definedAgent(stored.agent);
@@ -100,9 +107,30 @@ export async function resume(
   try {
     return (await RunningAgent.start(agent, { ...options, agentId, store }, "resume")).running;
   } catch (error) {
-    if (error instanceof AgentAlreadyStartedError) return error.agent;
+    if (error instanceof AgentAlreadyStartedError) return withVault(error.agent, options.vault);
     throw error;
   }
+}
+
+// A live agent keeps the vault it started with, so one asked for with other
+// values would act for someone else.
+function withVault(
+  live: RunningAgent,
+  vault: Readonly<Record<string, unknown>> | undefined,
+): RunningAgent {
+  if (vault === undefined) return live;
+  const own = live.vault;
+  const keys = Object.keys(withoutReservedKeys(vault));
+  const same =
+    keys.length === Object.keys(own).length &&
+    keys.every((key) => Object.hasOwn(own, key) && Object.is(own[key], vault[key]));
+  if (!same) {
+    throw new TypeError(
+      `the agent running under ${JSON.stringify(live.id)} was started with other vault values; ` +
+        "pass this caller's values to each call with its vault option",
+    );
+  }
+  return live;
 }
 
 export type RecoverResult = "recovered" | "already_running" | "not_recoverable";
@@ -212,7 +240,9 @@ export async function parallel(
   ];
   const signal = signals.length > 0 ? AbortSignal.any(signals) : undefined;
 
-  const results = await Promise.all(tasks.map(([agent, task]) => execute(agent, task, { signal })));
+  const results = await Promise.all(
+    tasks.map(([agent, task]) => execute(agent, task, { signal, vault: options.vault })),
+  );
   const cancelled = results.find((result) => result.status === "cancel");
   if (cancelled) return cancelled;
   return { status: "ok", result: results.map((result) => (result as { result: unknown }).result) };

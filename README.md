@@ -109,12 +109,14 @@ createMcpServer({
   authenticate: (request) => verifyBearerToken(request.headers.authorization),
   // Which agent the call belongs to, and what its tools read from the Vault.
   session: (call) => ({
-    agentId: `mcp:user:${call.auth?.clientId}`,
+    agentId: `mcp:user:${call.auth?.extra?.userId}`,
     store,
     vault: { currentUser: call.auth?.extra?.user },
   }),
 });
 ```
+
+Key `agentId` on the user, not on `call.auth.clientId`: that's the MCP client app, which all its users share. Calls under one `agentId` run in one agent and share its variables.
 
 Without `session`, every MCP session gets an anonymous agent of its own that stops with the session. For a stdio server, pass the SDK's `StdioServerTransport` to `mcp.connect()`.
 
@@ -123,7 +125,7 @@ Without `session`, every MCP session gets an anonymous agent of its own that sto
 - **Tools.** `defineTool` turns functions into a tool. The agent reads the file that defines it - TypeScript, types and doc comments included - so there's no schema to keep in sync. After a build it reads the same file through its source map, or the compiled functions and their doc comments when there is none. The model sees the whole file, so give a tool a file of its own and keep it a small facade that returns plain data; pass `description` to hand it something else to read.
 - **Sandbox.** Agents write JavaScript that runs in [QuickJS](https://github.com/quickjs-ng/quickjs) compiled to WebAssembly, each evaluation in a fresh VM on its own worker thread with time and memory limits. The guest has the JavaScript language and nothing else - no `process`, modules, network or timers - and your tools are the only way out. Tool functions are awaited from the code, several at once with `Promise.all`. Another language can be plugged in through the `Sandbox` interface.
 - **Authorization.** Tools read the current user from `Vault` and authorize each call themselves, as a route handler would. `Vault` lives in the async context, so it follows a request into its agents, their sub-agents and parallel runs. Generated code can't read or change it, so it can't act as someone else or get at credentials kept there. It still picks the arguments, so check them: `track(orderId)` above passes the user along so `trackOrder` can refuse someone else's order.
-- **Long-lived agents.** `start(agent)` starts an agent that keeps its conversation across `agent.call(message)`. `agent.eval(code)` runs code in its sandbox without a model. Stop one with `agent.stop()`, or tie it to a lifetime with an `AbortSignal`.
+- **Long-lived agents.** `start(agent)` starts an agent that keeps its conversation across `agent.call(message)`. `agent.eval(code)` runs code in its sandbox without a model. Stop one with `agent.stop()`, or tie it to a lifetime with an `AbortSignal`. Each call's tools read the `Vault` of whoever made it; values passed to `start` as `vault` stay with the agent.
 - **Sub-agents.** With `agentTool({ agents })`, an agent's code hands subtasks to other agents, one at a time or in parallel. To split the work in your own code rather than leave it to the LLM, `parallel` runs several agents at once and `pipeline` feeds each agent's answer to the next. `humanTool({ handler })` lets an agent ask a person mid-task.
 - **Persistence.** Pass a `store` and an `agentId` and the conversation is saved and continued on the next start. `resume(agentId)` brings an agent back after a crash or deploy and finishes the turn it was in; `recoverInterrupted` does it for every interrupted run at boot. `MemoryStore` ships in the core, `PostgresStore` in `@swmansion/evoca/postgres` (it takes a [`pg`](https://node-postgres.com) pool).
 - **Rate limiting.** Each user, IP or tenant gets caps on agents, tokens and code evaluations per time window, and on concurrent turns. A turn is checked before it runs, so a denied one never reaches the LLM. `MemoryRateLimiter` and `PostgresRateLimiter` implement the `RateLimiter` interface.

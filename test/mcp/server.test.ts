@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -16,6 +17,7 @@ import {
   start,
   Telemetry,
   type TelemetryEvent,
+  Vault,
 } from "../../src/index.js";
 import { createMcpServer, type McpServer, type McpServerOptions } from "../../src/mcp/index.js";
 import { resultText, returns, scriptedModel } from "../support/scripted-model.js";
@@ -665,6 +667,46 @@ describe("named sessions", () => {
     expect(await lookup(agentId)?.eval("return VaultTool.read('currentUser')")).toMatchObject({
       text: expect.stringContaining("null"),
     });
+  });
+
+  test("a shared agent's calls read the vault a middleware set for each request", async () => {
+    const store = new MemoryStore();
+    const agentId = uniqueId("team");
+    const mcp = createMcpServer({
+      agent: Assistant,
+      name: "mansion",
+      version: "1.0.0",
+      authenticate: byUser,
+      session: () => ({ store, agentId }),
+    });
+    const http = createServer((request, response) => {
+      Vault.run({ currentUser: request.headers["x-user"] }, () =>
+        mcp.handleRequest(request, response),
+      );
+    });
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    cleanups.push(
+      () => new Promise((resolve) => http.close(resolve)),
+      () => mcp.close(),
+      () => http.closeAllConnections(),
+      () => lookup(agentId)?.kill(),
+    );
+    const url = new URL(`http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`);
+    const ask = async (user: string) => {
+      const client = new Client({ name: "test-host", version: "0.0.1" });
+      await client.connect(
+        new StreamableHTTPClientTransport(url, { requestInit: { headers: { "x-user": user } } }),
+      );
+      cleanups.push(() => client.close().catch(() => {}));
+      const result = await client.callTool({
+        name: "repl",
+        arguments: { code: "return VaultTool.read('currentUser')" },
+      });
+      return (result.content as { text: string }[])[0]?.text;
+    };
+
+    expect(await ask("ada")).toContain('"ada"');
+    expect(await ask("bob")).toContain('"bob"');
   });
 
   test("concurrent sessions on one agent serialise, and every step is kept", async () => {

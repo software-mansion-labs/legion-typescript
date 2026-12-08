@@ -77,7 +77,11 @@ export interface StartOptions extends Partial<AgentConfig> {
   agentId?: string;
   /** The limiter and the rules checked when the agent starts and before every turn. */
   rateLimit?: RateLimitOptions;
-  /** Values the agent's tools read with `Vault`, on top of the ones in scope where it starts. */
+  /**
+   * Values the agent's tools read with `Vault`, on top of the ones in scope
+   * where each call is made. They stay with the agent, so they say whom it
+   * acts for whoever calls it.
+   */
   vault?: Readonly<Record<string, unknown>>;
   /** Ties the agent to a lifetime: aborting stops it at once, mid-turn or not. */
   signal?: AbortSignal;
@@ -88,11 +92,11 @@ export interface CallOptions {
   signal?: AbortSignal;
   /** Milliseconds to wait before giving up the same way. */
   timeout?: number;
+  /** Vault values for this call only, on top of the agent's own. */
+  vault?: Readonly<Record<string, unknown>>;
 }
 
 export interface EvalOptions extends CallOptions {
-  /** Vault values for this call only. */
-  vault?: Readonly<Record<string, unknown>>;
   /** Refuse the call unless the agent runs this definition. */
   requireAgent?: Agent<unknown>;
   /** Refuse the call unless the agent runs this sandbox. */
@@ -154,10 +158,11 @@ export function unfinishedTurn(state: ConversationState | undefined): boolean {
 /**
  * A started agent: one conversation, kept across calls.
  *
- * Calls are handled one at a time, in the order they arrive. Everything the
- * agent runs - model requests, evaluations, tools, saves - runs in the async
- * context it was started in, so whatever that context carries reaches its
- * tools, whoever calls it later.
+ * Calls are handled one at a time, in the order they arrive. Each runs in
+ * the async context it was made in, so its tools read the caller's `Vault`
+ * values under the agent's own `vault`, and nothing of an earlier caller's.
+ * The turn a resume or recovery finishes runs in the context it was started
+ * in.
  */
 export class RunningAgent<Output = unknown> {
   /** The agent's definition. */
@@ -172,9 +177,8 @@ export class RunningAgent<Output = unknown> {
   readonly #stepPersistence: boolean;
   readonly #trackUsage: boolean;
   readonly #rateLimit: ResolvedRateLimit;
-  readonly #values: Readonly<Record<string, unknown>>;
+  readonly #vault: Readonly<Record<string, unknown>>;
   readonly #parentAgentId: string | undefined;
-  readonly #enterStartContext: <Result>(callback: () => Result) => Result;
   readonly #lifetime = new AbortController();
   readonly #children = new Set<RunningAgent<unknown>>();
 
@@ -219,9 +223,8 @@ export class RunningAgent<Output = unknown> {
     this.#config = resolveConfig(agent.config, pickConfig(options));
     warnUnknownKeys(options, START_ONLY_OPTIONS);
 
-    this.#values = { ...scope.values, ...withoutReservedKeys(options.vault ?? {}) };
+    this.#vault = withoutReservedKeys(options.vault ?? {});
     this.#parentAgentId = scope.agent?.agentId;
-    this.#enterStartContext = AsyncLocalStorage.snapshot();
     this.stopped = new Promise((resolve) => {
       this.#resolveStopped = resolve;
     });
@@ -296,7 +299,11 @@ export class RunningAgent<Output = unknown> {
    */
   call(input: unknown, options: CallOptions = {}): Promise<TurnResult<Output>> {
     const signal = callSignal(options);
-    return this.#enqueue(() => this.#handleMessage(input, this.#turnSignal(signal)), signal);
+    return this.#enqueue(
+      () => this.#handleMessage(input, this.#turnSignal(signal)),
+      signal,
+      options.vault,
+    );
   }
 
   /** Sends a message without waiting for the result. */
@@ -319,7 +326,11 @@ export class RunningAgent<Output = unknown> {
    */
   eval(code: string, options: EvalOptions = {}): Promise<EvalResult> {
     const signal = callSignal(options);
-    return this.#enqueue(() => this.#handleEval(code, options, this.#turnSignal(signal)), signal);
+    return this.#enqueue(
+      () => this.#handleEval(code, options, this.#turnSignal(signal)),
+      signal,
+      options.vault,
+    );
   }
 
   /**
@@ -353,6 +364,11 @@ export class RunningAgent<Output = unknown> {
   adopt(child: RunningAgent<unknown>): void {
     this.#children.add(child);
     void child.stopped.then(() => this.#children.delete(child));
+  }
+
+  /** @internal The agent's own vault values, as its start gave them. */
+  get vault(): Readonly<Record<string, unknown>> {
+    return this.#vault;
   }
 
   /** @internal The live agents this one adopted. */
@@ -456,8 +472,21 @@ export class RunningAgent<Output = unknown> {
     );
   }
 
-  #enqueue<Result>(work: () => Promise<Result>, signal?: AbortSignal): Promise<Result> {
+  #enqueue<Result>(
+    work: () => Promise<Result>,
+    signal?: AbortSignal,
+    vault: Readonly<Record<string, unknown>> = {},
+  ): Promise<Result> {
     if (this.#closed) return Promise.reject(new AgentStoppedError(this.id));
+
+    // The work runs for whoever asked for it: in their async context, with
+    // their vault values under the agent's own and this call's on top.
+    const enterCallerContext = AsyncLocalStorage.snapshot();
+    const values = {
+      ...currentScope().values,
+      ...this.#vault,
+      ...withoutReservedKeys(vault),
+    };
 
     const turn = this.#tail.then(async () => {
       if (this.#closed) throw this.#lifetime.signal.reason ?? new AgentStoppedError(this.id);
@@ -466,7 +495,7 @@ export class RunningAgent<Output = unknown> {
       signal?.throwIfAborted();
       this.#busy = true;
       try {
-        return await this.#enterStartContext(() => this.#inAgentScope(work));
+        return await enterCallerContext(() => this.#inAgentScope(work, {}, values));
       } finally {
         this.#busy = false;
         this.#resetIdle();
@@ -479,7 +508,7 @@ export class RunningAgent<Output = unknown> {
   #inAgentScope<Result>(
     work: () => Result,
     overrides: Partial<AgentScope> = {},
-    values = this.#values,
+    values = currentScope().values,
   ): Result {
     return runInScope(
       {
@@ -625,8 +654,6 @@ export class RunningAgent<Output = unknown> {
         excludedTools:
           typeof excluded === "function" ? this.agent.tools.filter(excluded) : excluded,
       },
-      // A key one caller passed never reaches the next call or a later turn.
-      { ...this.#values, ...withoutReservedKeys(options.vault ?? {}) },
     );
 
     let result: EvalResult;
