@@ -1,3 +1,6 @@
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { JSONSchema7, LanguageModel, ModelMessage } from "ai";
 import type { JsonSchema } from "./agent.js";
 import type { ContentPart, Message } from "./messages.js";
@@ -123,7 +126,9 @@ async function languageModelFor(reference: string): Promise<Exclude<LanguageMode
 
 // Every AI SDK provider package exports its default instance under the
 // provider's name: `openai` from `@ai-sdk/openai`, `anthropic` from
-// `@ai-sdk/anthropic`.
+// `@ai-sdk/anthropic`. One the application installed may be out of Evoca's
+// own reach, as in a pnpm workspace, so it is also looked up from where the
+// application runs.
 async function importProvider(name: string): Promise<Provider> {
   // Spelled out so a bundler includes the provider of the default model.
   if (name === "openai") return (await import("@ai-sdk/openai")).openai;
@@ -131,7 +136,15 @@ async function importProvider(name: string): Promise<Provider> {
   const packageName = `@ai-sdk/${name}`;
   let exported: Record<string, unknown>;
   try {
-    exported = (await import(packageName)) as Record<string, unknown>;
+    exported = (await import(packageName).catch(async (notHere: unknown) => {
+      let path: string;
+      try {
+        path = createRequire(join(process.cwd(), "package.json")).resolve(packageName);
+      } catch {
+        throw notHere;
+      }
+      return import(pathToFileURL(path).href);
+    })) as Record<string, unknown>;
   } catch (cause) {
     throw new Error(
       `the model provider "${name}" is not available: install ${packageName}, ` +

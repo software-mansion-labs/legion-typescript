@@ -1,6 +1,9 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createOpenAI } from "@ai-sdk/openai";
 import { MockLanguageModelV4 } from "ai/test";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
   defineAgent,
   execute,
@@ -12,7 +15,7 @@ import {
   text,
 } from "../src/index.js";
 import { message } from "../src/messages.js";
-import { generateObject } from "../src/model.js";
+import { checkModel, generateObject } from "../src/model.js";
 import { returns } from "./support/scripted-model.js";
 
 function mockModel(objects: unknown[]) {
@@ -213,6 +216,28 @@ describe("provider:model strings", () => {
     });
     expect(response.object).toEqual({ answer: "registered" });
     expect(asked).toEqual(["small-1:preview"]);
+  });
+
+  test("a provider installed where the application runs resolves, as in a pnpm workspace", async () => {
+    const app = mkdtempSync(join(tmpdir(), "evoca-app-"));
+    const provider = join(app, "node_modules", "@ai-sdk", "workspaceonly");
+    mkdirSync(provider, { recursive: true });
+    writeFileSync(
+      join(provider, "package.json"),
+      JSON.stringify({ name: "@ai-sdk/workspaceonly", type: "module", exports: "./index.js" }),
+    );
+    writeFileSync(
+      join(provider, "index.js"),
+      "export const workspaceonly = (id) => { globalThis.workspaceonlyAsked = id; return {}; };",
+    );
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
+    try {
+      await checkModel("workspaceonly:small");
+      expect((globalThis as { workspaceonlyAsked?: string }).workspaceonlyAsked).toBe("small");
+    } finally {
+      cwd.mockRestore();
+      rmSync(app, { recursive: true });
+    }
   });
 
   test("a provider that is neither registered nor installed says what to do", async () => {
