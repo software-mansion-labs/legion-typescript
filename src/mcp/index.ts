@@ -16,7 +16,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import type { Agent } from "../agent.js";
 import { lookup, start } from "../api.js";
-import { logger, resolveConfig } from "../config.js";
+import { currentConfiguration, logger, resolveConfig } from "../config.js";
 import { toolHelp, toolIndex } from "../help.js";
 import { systemPrompt } from "../prompt.js";
 import {
@@ -102,10 +102,29 @@ export interface McpServerOptions {
   requestTimeout?: number;
   /** Milliseconds without a request after which an HTTP session is closed. Default thirty minutes. */
   sessionIdleTimeout?: number;
+  /**
+   * HTTP sessions open at once, in all and per principal. An initialize
+   * request past either is answered with 503. Defaults 1000 and 20.
+   */
+  maxSessions?: number;
+  maxSessionsPerPrincipal?: number;
+  /**
+   * Who a request comes from, for `maxSessionsPerPrincipal`. A session
+   * belongs to the principal that opened it: a request from another one is
+   * answered as if the session did not exist. Default: the token that
+   * `authenticate` or a middleware reported, and no principal without one.
+   */
+  principal?: (auth: AuthInfo | undefined) => string | undefined;
 }
 
 const DEFAULT_BUDGET = 2048;
 const THIRTY_MINUTES = 30 * 60_000;
+const MAX_SESSIONS = 1000;
+const MAX_SESSIONS_PER_PRINCIPAL = 20;
+// The host's model keeps its own history and writes every step, so an MCP
+// agent keeps less than a chat one, unless its settings say otherwise.
+const EVAL_HISTORY = 40;
+const MAX_BINDINGS_BYTES = 1_000_000;
 // What a call waits on besides the sandbox: rate limiter, eval guard, store save.
 const REQUEST_SLACK = 30_000;
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -125,7 +144,9 @@ const UNINITIALIZED =
  * Every `repl` call runs in a regular agent, so whatever makes an agent
  * persist, be rate limited or hand context to its tools works the same for a
  * session. A tool defined with `mcp: false` is left out: the instructions
- * and `help` do not list it and `repl` code cannot call it.
+ * and `help` do not list it and `repl` code cannot call it. A session's
+ * agent keeps the last 40 messages of its conversation, and 1 MB of
+ * variables unless `maxBindingsBytes` is set for it.
  */
 export class McpServer {
   /** The server instructions hosts read. */
@@ -140,6 +161,10 @@ export class McpServer {
   readonly #excluded: readonly Tool[];
   readonly #sessions = new Map<string, HttpSession>();
   readonly #anonymous = new Map<string, RunningAgent>();
+  readonly #anonymousStarts = new Map<string, Promise<RunningAgent | string>>();
+  // Principals of the initialize requests under way, whose sessions are not
+  // in #sessions yet.
+  readonly #opening: (string | undefined)[] = [];
   readonly #connections = new Set<Server>();
   #warnedOpen = false;
 
@@ -230,27 +255,38 @@ export class McpServer {
       );
     }
 
+    const principal = (this.#options.principal ?? defaultPrincipal)(request.auth);
     const header = request.headers["mcp-session-id"];
     const sessionId = Array.isArray(header) ? header[0] : header;
     let session = sessionId === undefined ? undefined : this.#sessions.get(sessionId);
+    if (session && session.principal !== principal) session = undefined;
 
-    if (!session) {
-      const body = parsedBody ?? (request.method === "POST" ? await readJson(request) : undefined);
-      parsedBody = body;
-      if (sessionId !== undefined) return respondRpc(response, 404, -32001, "Session not found");
-      if (!isInitializeRequest(body)) {
-        return respondRpc(
-          response,
-          400,
-          -32000,
-          "Bad Request: no session id, and not an initialize request",
-        );
-      }
-      session = await this.#openSession();
+    if (session) {
+      session.touch();
+      return session.transport.handleRequest(request, response, parsedBody);
     }
 
-    session.touch();
-    await session.transport.handleRequest(request, response, parsedBody);
+    const body = parsedBody ?? (request.method === "POST" ? await readJson(request) : undefined);
+    if (sessionId !== undefined) return respondRpc(response, 404, -32001, "Session not found");
+    if (!isInitializeRequest(body)) {
+      return respondRpc(
+        response,
+        400,
+        -32000,
+        "Bad Request: no session id, and not an initialize request",
+      );
+    }
+    const full = this.#sessionsFull(principal);
+    if (full) return respondRpc(response, 503, -32000, full);
+
+    this.#opening.push(principal);
+    try {
+      session = await this.#openSession(principal);
+      session.touch();
+      await session.transport.handleRequest(request, response, body);
+    } finally {
+      this.#opening.splice(this.#opening.indexOf(principal), 1);
+    }
   };
 
   /**
@@ -284,7 +320,21 @@ export class McpServer {
     this.#anonymous.clear();
   }
 
-  async #openSession(): Promise<HttpSession> {
+  #sessionsFull(principal: string | undefined): string | undefined {
+    const all = this.#sessions.size + this.#opening.length;
+    if (all >= (this.#options.maxSessions ?? MAX_SESSIONS)) {
+      return "The server has as many sessions open as it may; try again later";
+    }
+    if (principal === undefined) return undefined;
+    let own = this.#opening.filter((opening) => opening === principal).length;
+    for (const session of this.#sessions.values()) if (session.principal === principal) own++;
+    if (own >= (this.#options.maxSessionsPerPrincipal ?? MAX_SESSIONS_PER_PRINCIPAL)) {
+      return "You have as many sessions open as you may; close one, or try again later";
+    }
+    return undefined;
+  }
+
+  async #openSession(principal: string | undefined): Promise<HttpSession> {
     const idleTimeout = this.#options.sessionIdleTimeout ?? THIRTY_MINUTES;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -296,6 +346,7 @@ export class McpServer {
     });
     const session: HttpSession = {
       transport,
+      principal,
       touch: () => {
         clearTimeout(timer);
         if (Number.isFinite(idleTimeout)) {
@@ -323,6 +374,7 @@ export class McpServer {
       { capabilities: { tools: {} }, instructions: this.instructions },
     );
     let initialized = false;
+    let open = true;
     connection.oninitialized = () => {
       initialized = true;
     };
@@ -330,6 +382,7 @@ export class McpServer {
     // The session owns its anonymous agent: it stops with the session,
     // mid-call or not.
     connection.onclose = () => {
+      open = false;
       this.#connections.delete(connection);
       const id = sessionId() ?? "";
       this.#anonymous.get(id)?.kill();
@@ -385,7 +438,7 @@ export class McpServer {
       if (request.params.name === "repl") {
         if (typeof parameters.code !== "string")
           return toolError("repl takes the code to run as `code`");
-        return this.#repl(call, parameters.code, extra.signal);
+        return this.#repl(call, parameters.code, extra.signal, () => open);
       }
       return toolError(`Unknown tool: ${request.params.name}`);
     });
@@ -416,7 +469,12 @@ export class McpServer {
 
   // The host's code, run as one step of the session's agent. The agent owns
   // the variables, saves the step and enforces the rate limit.
-  async #repl(call: McpCall, code: string, signal: AbortSignal): Promise<CallToolResult> {
+  async #repl(
+    call: McpCall,
+    code: string,
+    signal: AbortSignal,
+    isOpen: () => boolean,
+  ): Promise<CallToolResult> {
     const { vault, ...startOptions } = await this.#session(call);
     if (startOptions.sandbox !== undefined && startOptions.sandbox !== javascriptSandbox) {
       return toolError(
@@ -424,7 +482,7 @@ export class McpServer {
       );
     }
 
-    const resolved = await this.#resolveAgent(call, startOptions);
+    const resolved = await this.#resolveAgent(call, startOptions, isOpen);
     if (typeof resolved === "string") return toolError(resolved);
 
     return Telemetry.span(
@@ -461,23 +519,49 @@ export class McpServer {
   async #resolveAgent(
     call: McpCall,
     options: Omit<McpSession, "vault">,
+    isOpen: () => boolean,
   ): Promise<RunningAgent | string> {
-    const sessionKey = call.sessionId ?? "";
-    const anonymous = options.agentId === undefined;
-    const existing = anonymous
-      ? this.#anonymous.get(sessionKey)
-      : lookup(options.agentId as string);
-    if (existing?.running) return existing;
+    if (options.agentId !== undefined) {
+      const existing = lookup(options.agentId);
+      return existing?.running ? existing : this.#startAgent(options);
+    }
 
+    const sessionKey = call.sessionId ?? "";
+    const existing = this.#anonymous.get(sessionKey);
+    if (existing?.running) return existing;
+    // Concurrent first calls of a session wait for one agent.
+    let starting = this.#anonymousStarts.get(sessionKey);
+    if (!starting) {
+      starting = this.#startAgent(options)
+        .then((agent) => {
+          if (typeof agent === "string") return agent;
+          if (!isOpen()) {
+            agent.kill();
+            return "The session closed.";
+          }
+          this.#anonymous.set(sessionKey, agent);
+          void agent.stopped.then(() => {
+            if (this.#anonymous.get(sessionKey) === agent) this.#anonymous.delete(sessionKey);
+          });
+          return agent;
+        })
+        .finally(() => this.#anonymousStarts.delete(sessionKey));
+      this.#anonymousStarts.set(sessionKey, starting);
+    }
+    return starting;
+  }
+
+  async #startAgent(options: Omit<McpSession, "vault">): Promise<RunningAgent | string> {
     try {
-      const agent = await start(this.#agent, { idleTimeout: THIRTY_MINUTES, ...options });
-      if (anonymous) {
-        this.#anonymous.set(sessionKey, agent);
-        void agent.stopped.then(() => {
-          if (this.#anonymous.get(sessionKey) === agent) this.#anonymous.delete(sessionKey);
-        });
-      }
-      return agent;
+      return await start(this.#agent, {
+        idleTimeout: THIRTY_MINUTES,
+        maxBindingsBytes:
+          this.#agent.config.maxBindingsBytes ??
+          currentConfiguration().maxBindingsBytes ??
+          MAX_BINDINGS_BYTES,
+        evalHistory: EVAL_HISTORY,
+        ...options,
+      });
     } catch (error) {
       if (error instanceof AgentAlreadyStartedError) return error.agent;
       if (error instanceof RateLimitedError) return rateLimited(error.violations);
@@ -516,6 +600,7 @@ export class McpServer {
 
 interface HttpSession {
   transport: StreamableHTTPServerTransport;
+  principal: string | undefined;
   touch(): void;
   close(): void;
 }
@@ -528,6 +613,10 @@ interface HttpSession {
  */
 export function createMcpServer(options: McpServerOptions): McpServer {
   return new McpServer(options);
+}
+
+function defaultPrincipal(auth: AuthInfo | undefined): string | undefined {
+  return auth?.token;
 }
 
 function toolText(text: string): CallToolResult {

@@ -86,6 +86,12 @@ export interface StartOptions extends Partial<AgentConfig> {
   vault?: Readonly<Record<string, unknown>>;
   /** Ties the agent to a lifetime: aborting stops it at once, mid-turn or not. */
   signal?: AbortSignal;
+  /**
+   * @internal Messages of `eval` steps the conversation keeps, the oldest
+   * dropped first. The MCP server bounds them, since its host model keeps its
+   * own history.
+   */
+  evalHistory?: number;
 }
 
 export interface CallOptions {
@@ -143,7 +149,7 @@ export class RateLimitedError extends Error {
 
 export type StartMode = "normal" | "resume" | "recover";
 
-const START_ONLY_OPTIONS = ["store", "agentId", "rateLimit", "vault", "signal"];
+const START_ONLY_OPTIONS = ["store", "agentId", "rateLimit", "vault", "signal", "evalHistory"];
 
 /**
  * Whether a stored conversation stopped mid-turn: behind a checkpoint, or on
@@ -179,6 +185,7 @@ export class RunningAgent<Output = unknown> {
   readonly #trackUsage: boolean;
   readonly #rateLimit: ResolvedRateLimit;
   readonly #vault: Readonly<Record<string, unknown>>;
+  readonly #evalHistory: number;
   readonly #parentAgentId: string | undefined;
   readonly #lifetime = new AbortController();
   readonly #children = new Set<RunningAgent<unknown>>();
@@ -227,6 +234,7 @@ export class RunningAgent<Output = unknown> {
     warnUnknownKeys(options, START_ONLY_OPTIONS);
 
     this.#vault = withoutReservedKeys(options.vault ?? {});
+    this.#evalHistory = options.evalHistory ?? Number.POSITIVE_INFINITY;
     this.#parentAgentId = scope.agent?.agentId;
     this.stopped = new Promise((resolve) => {
       this.#resolveStopped = resolve;
@@ -768,16 +776,23 @@ export class RunningAgent<Output = unknown> {
       };
     }
 
-    const entry: UsageEntry = { at: Date.now(), evals: 1, messageIndex: this.#messages.length - 1 };
     const previous = { messages: this.#messages, bindings: this.#bindings, usage: this.#usage };
-
-    this.#messages = [
-      ...this.#messages,
+    const [system, ...conversation] = this.#messages;
+    const kept = [
+      ...conversation,
       message("assistant", JSON.stringify({ action: "eval_and_continue", code })),
       message(result.status === "ok" ? "eval_result" : "error", result.text),
     ];
+    // Usage entries point into the stored conversation, so dropping its
+    // oldest messages moves them back, or off its start.
+    const dropped = Math.max(0, kept.length - this.#evalHistory);
+    this.#messages = [system as Message, ...kept.slice(dropped)];
     this.#bindings = bindings;
-    this.#usage = previous.usage && [...previous.usage, entry];
+    const entry: UsageEntry = { at: Date.now(), evals: 1, messageIndex: this.#messages.length - 3 };
+    this.#usage = previous.usage && [
+      ...(dropped === 0 ? previous.usage : previous.usage.map((old) => shifted(old, dropped))),
+      entry,
+    ];
 
     try {
       await this.#save({
@@ -873,6 +888,12 @@ export class RunningAgent<Output = unknown> {
       })),
     ];
   }
+}
+
+function shifted(entry: UsageEntry, dropped: number): UsageEntry {
+  if (entry.messageIndex === null) return entry;
+  const messageIndex = entry.messageIndex - dropped;
+  return { ...entry, messageIndex: messageIndex < 0 ? null : messageIndex };
 }
 
 function callSignal(options: CallOptions): AbortSignal | undefined {

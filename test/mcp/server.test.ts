@@ -505,6 +505,69 @@ describe("anonymous sessions", () => {
     void hanging;
   });
 
+  // Store reads take a while, so a start overlaps what comes after it.
+  class SlowStore extends MemoryStore {
+    override async get(agentId: string) {
+      await sleep(200);
+      return super.get(agentId);
+    }
+  }
+
+  test("concurrent first calls of a session share one agent", async () => {
+    const started = collect("agent.started");
+    const store = new SlowStore();
+    const host = await serve({ session: () => ({ store }) });
+    await Promise.all([
+      host.call("repl", { code: "first = 1" }),
+      host.call("repl", { code: "second = 2" }),
+      host.call("repl", { code: "third = 3" }),
+    ]);
+
+    expect(started).toHaveLength(1);
+    expect((await host.call("repl", { code: "return [first, second, third]" })).text).toContain(
+      "1,\n  2,\n  3",
+    );
+  });
+
+  test("an agent whose session closed while it started is stopped", async () => {
+    const started = collect("agent.started");
+    const host = await serve({ session: () => ({ store: new SlowStore() }) });
+    const call = host.call("repl", { code: "x = 1" }).catch(() => "failed");
+    await sleep(50);
+    await host.terminate();
+    void call;
+
+    await eventually(() => started.length === 1);
+    await eventually(() => lookup(started[0]?.metadata.agentId as string) === undefined);
+  });
+
+  test("keeps the last 40 messages, and 1 MB of variables unless the agent sets it", async () => {
+    const store = new MemoryStore();
+    const agentId = uniqueId("mcp:history");
+    const host = await serve({ session: () => ({ store, agentId }) });
+    cleanups.push(() => lookup(agentId)?.kill());
+    for (let step = 0; step < 25; step++) await host.call("repl", { code: `step = ${step}` });
+
+    expect(lookup(agentId)?.messages).toHaveLength(41);
+    const usage = (await store.get(agentId))?.usage ?? [];
+    expect(usage.filter((entry) => entry.messageIndex === null)).toHaveLength(5);
+    expect(usage.at(-1)?.messageIndex).toBe(38);
+    expect((await store.get(agentId))?.conversationState?.messages).toHaveLength(40);
+
+    expect(
+      (await host.call("repl", { code: 'kept = "x".repeat(2_000_000); return 1' })).text,
+    ).toContain("over the 1000000 byte limit");
+    const Roomy = defineAgent({
+      name: "RoomyAssistant",
+      description: "Keeps a lot.",
+      maxBindingsBytes: 5_000_000,
+    });
+    const roomy = await serve({ agent: Roomy });
+    expect(
+      (await roomy.call("repl", { code: 'kept = "x".repeat(2_000_000); return 1' })).text,
+    ).toContain("Code executed successfully");
+  });
+
   test("the agent stops when the server closes, and with an idle session", async () => {
     const spans = collect("mcp.call.start");
     const host = await serve({ sessionIdleTimeout: 150 });
@@ -886,6 +949,40 @@ describe("the HTTP transport", () => {
     const unknown = await post(url, { "mcp-session-id": "not-a-session" });
     expect(unknown.status).toBe(404);
     expect((await fetch(url.replace("/mcp", "/elsewhere"))).status).toBe(404);
+  });
+
+  test("caps the sessions open at once, in all and per principal, with 503", async () => {
+    const { url } = await serve({ maxSessions: 2 });
+    expect((await post(url)).status).toBe(200);
+    const full = await post(url);
+    expect(full.status).toBe(503);
+    expect(await full.text()).toContain("as many sessions open as it may");
+
+    const perUser = await serve(
+      { authenticate: byUser, maxSessionsPerPrincipal: 1 },
+      { "x-user": "ada" },
+    );
+    expect((await post(perUser.url, { "x-user": "ada" })).status).toBe(503);
+    expect((await post(perUser.url, { "x-user": "grace" })).status).toBe(200);
+  });
+
+  test("a session answers only the principal that opened it", async () => {
+    const host = await serve({ authenticate: byUser }, { "x-user": "ada" });
+    const list = (user: string) =>
+      fetch(host.url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          "mcp-session-id": host.sessionId() as string,
+          "mcp-protocol-version": "2025-06-18",
+          "x-user": user,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+      });
+
+    expect((await list("grace")).status).toBe(404);
+    expect((await list("ada")).status).toBe(200);
   });
 
   test("tools read what session put in the vault, through the real transport", async () => {
