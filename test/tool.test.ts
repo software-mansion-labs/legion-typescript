@@ -133,6 +133,14 @@ describe("definition", () => {
     expect(defineTool({ name: "$ok_1", functions: {} }).name).toBe("$ok_1");
   });
 
+  test("a name cannot take over a built-in global the code relies on", () => {
+    for (const name of ["Map", "JSON", "Promise", "console"]) {
+      expect(() => defineTool({ name, functions: {} }), name).toThrow(
+        `${name} is a built-in global of JavaScript`,
+      );
+    }
+  });
+
   test("every function must be a function", () => {
     expect(() => defineTool({ name: "Bad", functions: { value: 42 as never } })).toThrow(
       "Bad.value must be a function",

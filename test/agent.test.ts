@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import { definedAgent } from "../src/agent.js";
 import { configure, DEFAULT_CONFIG, resolveConfig } from "../src/config.js";
 import { defineAgent, defineTool } from "../src/index.js";
@@ -21,6 +21,37 @@ describe("defineAgent", () => {
         "Undescribed must have a description",
       );
     }
+  });
+
+  test("a name is a global the parent's code passes to AgentTool", () => {
+    for (const name of ["research-agent", "Map", "Help", "class"]) {
+      expect(() => defineAgent({ name, description: "x" }), name).toThrow(/an agent/);
+    }
+  });
+
+  test("refuses action types it does not know, none, or one twice", () => {
+    for (const actionTypes of [[], ["eval"], ["return", "return"], "return"]) {
+      expect(
+        () => defineAgent({ name: "Acting", description: "x", actionTypes: actionTypes as never }),
+        JSON.stringify(actionTypes),
+      ).toThrow("Acting's actionTypes must list some of");
+    }
+    expect(
+      defineAgent({ name: "Returning", description: "x", actionTypes: ["return"] }).actionTypes,
+    ).toEqual(["return"]);
+  });
+
+  test("warns when a second definition takes over a name", () => {
+    const warnings: string[] = [];
+    configure({ logger: { info() {}, warn: (text) => void warnings.push(text), error() {} } });
+    const first = defineAgent({ name: "TakenAgent", description: "x" });
+    expect(warnings).toEqual([]);
+    const second = defineAgent({ name: "TakenAgent", description: "y" });
+    expect(warnings).toEqual([
+      "An agent named TakenAgent was already defined; its stored conversations now resume with the newer definition",
+    ]);
+    expect(definedAgent("TakenAgent")).toBe(second);
+    expect(second).not.toBe(first);
   });
 
   test("refuses two tools with one name, or a tool named Help", () => {
@@ -56,6 +87,8 @@ describe("defineAgent", () => {
     );
   });
 });
+
+afterEach(() => configure({}));
 
 describe("resolveConfig", () => {
   test("starts from the defaults", () => {
@@ -103,6 +136,16 @@ describe("resolveConfig", () => {
       expect(() => resolveConfig({ maxMessageLength: value as never })).toThrow(
         /expected maxMessageLength to be a positive integer or Infinity/,
       );
+    }
+    // An unset environment variable read with Number() is NaN, which once made
+    // a turn ask the model without end.
+    for (const key of ["maxIterations", "maxRetries"] as const) {
+      for (const value of [Number.NaN, -1, 1.5, "3"]) {
+        expect(() => resolveConfig({ [key]: value as never })).toThrow(
+          new RegExp(`expected ${key} to be a non-negative integer or Infinity`),
+        );
+      }
+      expect(resolveConfig({ [key]: 0 })[key]).toBe(0);
     }
     expect(() => resolveConfig({ maxSubAgents: -1 })).toThrow(
       /expected maxSubAgents to be a non-negative integer/,

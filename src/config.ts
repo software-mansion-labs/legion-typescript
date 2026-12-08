@@ -20,7 +20,7 @@ export interface AgentConfig {
    * request itself. Default `"openai:gpt-5.6-luna"`.
    */
   model: ModelReference;
-  /** Runs the code the agent writes. Default: the Lua sandbox. */
+  /** Runs the code the agent writes. Default: the JavaScript sandbox, `javascriptSandbox`. */
   sandbox: Sandbox | undefined;
   /** Successful execution steps per turn. Default 10. */
   maxIterations: number;
@@ -143,6 +143,8 @@ export function resolveConfig(
   }
 
   for (const key of POSITIVE_LIMITS) checkLimit(key, merged[key], 1);
+  checkLimit("maxIterations", merged.maxIterations, 0);
+  checkLimit("maxRetries", merged.maxRetries, 0);
   checkLimit("maxSubAgents", merged.maxSubAgents, 0);
   if (!["iteration", "turn", "conversation"].includes(merged.bindingScope)) {
     throw new TypeError(

@@ -1,6 +1,7 @@
 import type { AgentConfig } from "./config.js";
-import { pickConfig } from "./config.js";
-import type { Tool } from "./tool.js";
+import { logger, pickConfig } from "./config.js";
+import { inspect } from "./messages.js";
+import { checkGlobalName, type Tool } from "./tool.js";
 
 export type ActionType = "eval_and_continue" | "eval_and_complete" | "return" | "done";
 
@@ -64,6 +65,10 @@ export class Agent<Output = string> {
     if (typeof name !== "string" || name === "") {
       throw new TypeError("an agent must have a name");
     }
+    // Code passes an agent to AgentTool by a global of its name.
+    checkGlobalName("an agent's", name);
+    if (name === "Help")
+      throw new TypeError("an agent cannot be named Help, the built-in Help tool");
     if (typeof description !== "string" || description.trim() === "") {
       throw new TypeError(`${name} must have a description: it is the agent's job description`);
     }
@@ -75,6 +80,18 @@ export class Agent<Output = string> {
         repeated === "Help"
           ? `${name} lists a tool named Help, which is the name of the built-in Help tool`
           : `${name} lists more than one tool named ${repeated}; code reaches a tool by its name`,
+      );
+    }
+
+    if (
+      actionTypes !== undefined &&
+      (!Array.isArray(actionTypes) ||
+        actionTypes.length === 0 ||
+        !actionTypes.every((type) => ACTION_TYPES.includes(type)) ||
+        new Set(actionTypes).size !== actionTypes.length)
+    ) {
+      throw new TypeError(
+        `${name}'s actionTypes must list some of ${ACTION_TYPES.join(", ")}, each once; got: ${inspect(actionTypes)}`,
       );
     }
 
@@ -109,6 +126,11 @@ const definedAgents = new Map<string, Agent<unknown>>();
  */
 export function defineAgent<Output = string>(definition: AgentDefinition): Agent<Output> {
   const agent = new Agent<Output>(definition);
+  if (definedAgents.has(agent.name)) {
+    logger().warn(
+      `An agent named ${agent.name} was already defined; its stored conversations now resume with the newer definition`,
+    );
+  }
   definedAgents.set(agent.name, agent as Agent<unknown>);
   return agent;
 }
