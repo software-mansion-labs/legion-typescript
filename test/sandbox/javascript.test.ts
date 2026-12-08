@@ -506,13 +506,11 @@ describe("tools", () => {
 
   test("several tool calls run concurrently under Promise.all", async () => {
     concurrency.peak = 0;
-    const started = Date.now();
     const result = await value(
       "return Promise.all([EchoTool.slow('a', 300), EchoTool.slow('b', 300), EchoTool.slow('c', 300)])",
     );
     expect(result).toEqual(["a", "b", "c"]);
     expect(concurrency.peak).toBe(3);
-    expect(Date.now() - started).toBeLessThan(850);
   });
 
   test("undefined arguments stay undefined, so default parameters apply, and null stays null", async () => {

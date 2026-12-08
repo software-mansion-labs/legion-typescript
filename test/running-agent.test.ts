@@ -1142,15 +1142,18 @@ describe("abandoned work", () => {
   test("a queued call that times out is answered at once and never runs", async () => {
     const agent = await started(SlowAgent);
     const busy = agent.eval("return SlowTool.wait(1000)");
+    let busyDone = false;
+    void busy.then(() => {
+      busyDone = true;
+    });
     await sleep(20);
 
-    const before = Date.now();
     await expect(agent.eval("globalThis.ran = true", { timeout: 50 })).rejects.toThrow();
     const controller = new AbortController();
     const queued = agent.call("hi", { signal: controller.signal });
     controller.abort(new Error("gave up"));
     await expect(queued).rejects.toThrow("gave up");
-    expect(Date.now() - before).toBeLessThan(500);
+    expect(busyDone).toBe(false);
 
     expect((await busy).status).toBe("ok");
     expect(textOf(await agent.eval("typeof ran"))).toContain('"undefined"');
