@@ -1,0 +1,25 @@
+# Changelog
+
+## v0.1.0 - Unreleased
+
+The first release: a TypeScript port of [Legion](https://github.com/software-mansion/legion), Software Mansion's agent framework for Elixir.
+
+### Highlights
+
+- **Agents that act by writing code** - `defineAgent` and `defineTool` turn your functions into tools an agent calls from the JavaScript it writes, and `execute`, `start` and `agent.call` run it in your app
+  - The model reads a tool's own source file, so there is no schema to keep in sync
+  - `outputSchema` for structured results, `image()`, `imageUrl()` and `file()` for multipart messages
+  - Any [AI SDK](https://ai-sdk.dev) model: a `provider:model` string, a model object, or a function
+- **Sandbox** - code runs in QuickJS compiled to WebAssembly, each evaluation in a fresh VM on its own worker thread, with time and memory limits; tools are the only way out
+  - `maxConcurrentEvaluations` caps the evaluations a process runs at once (default: one per CPU)
+  - An evaluation keeps at most 32 tool calls in flight, and one call's arguments may take 10,000,000 characters as JSON
+- **MCP server** - `createMcpServer` from `@swmansion/evoca/mcp` serves an agent to Claude Code, Cursor and other MCP hosts as `repl` and `help` tools, over stdio or Streamable HTTP
+  - `authenticate`, `allowedOrigins`, and a `session` callback choosing the agent, vault and rate limits per call
+  - A session answers only the principal that opened it; `maxSessions` (1000) and `maxSessionsPerPrincipal` (20) cap how many are open
+  - Needs the optional `@modelcontextprotocol/sdk` peer
+- **Vault** - per-request values tools read and generated code cannot; each call runs in its caller's async context
+- **Sub-agents** - `agentTool({ agents })` lets an agent delegate one task at a time, in parallel, or to a long-lived sub-agent, all within `maxSubAgents`; `parallel` and `pipeline` do the same from your code, and `humanTool` asks a person mid-task
+- **Persistence and recovery** - `MemoryStore`, and `PostgresStore` with `migrate` from `@swmansion/evoca/postgres` on your `pg` pool; `resume`, `recover` and `recoverInterrupted` finish a turn a crash or deploy cut short, each turn by one recovery even with several processes
+- **Rate limiting** - caps per user, IP or tenant on agents, tokens and evaluations per window, and on concurrent turns, with `MemoryRateLimiter` and `PostgresRateLimiter`
+- **Eval guard** - an `evalGuard` vets every snippet before it runs; `llmGuard({ policy })` reviews it with a model
+- **Telemetry** - `Telemetry.attach` receives an event for every turn, model request, evaluation and MCP call
