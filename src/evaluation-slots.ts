@@ -4,6 +4,7 @@ import { currentConfiguration } from "./config.js";
 
 interface Slot {
   held: boolean;
+  waited: boolean;
 }
 
 let taken = 0;
@@ -30,8 +31,9 @@ export async function inEvaluationSlot<Result>(
   const waitStarted = Date.now();
   const slot = await take(signal, timeout);
   if (!slot) return undefined;
+  const remaining = slot.waited ? timeout - (Date.now() - waitStarted) : timeout;
   try {
-    return await heldSlot.run(slot, () => work(timeout - (Date.now() - waitStarted)));
+    return await heldSlot.run(slot, () => work(remaining));
   } finally {
     slot.held = false;
     taken--;
@@ -47,7 +49,7 @@ function take(signal: AbortSignal | undefined, timeout: number): Promise<Slot | 
   signal?.throwIfAborted();
   if (waiting.length === 0 && taken < limit()) {
     taken++;
-    return Promise.resolve({ held: true });
+    return Promise.resolve({ held: true, waited: false });
   }
 
   return new Promise((resolve, reject) => {
@@ -60,7 +62,7 @@ function take(signal: AbortSignal | undefined, timeout: number): Promise<Slot | 
     const wake = () => {
       leave();
       taken++;
-      resolve({ held: true });
+      resolve({ held: true, waited: true });
     };
     const onAbort = () => {
       leave();
