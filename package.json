@@ -24,6 +24,7 @@
   "files": [
     "dist",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "exports": {
@@ -43,6 +44,7 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "pnpm run build",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "biome check .",
     "format": "biome check --write .",
@@ -56,14 +58,10 @@
     "quickjs-wasi": "^3.6.4"
   },
   "peerDependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.0",
-    "pg": "^8.11.0"
+    "@modelcontextprotocol/sdk": "^1.32.0"
   },
   "peerDependenciesMeta": {
     "@modelcontextprotocol/sdk": {
-      "optional": true
-    },
-    "pg": {
       "optional": true
     }
   },

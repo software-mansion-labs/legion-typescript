@@ -1,7 +1,7 @@
-// Checks @swmansion/evoca installed from its packed tarball: the core loads
-// and the sandbox calls a tool. Without --peers it also checks that the
-// optional peers are absent, so the core is known to load without them; with
-// --peers, the entry points that need them load too.
+// Checks @swmansion/evoca installed from its packed tarball: the core and the
+// Postgres entry point load, and the sandbox calls a tool. Without --peers it
+// also checks that the optional MCP SDK is absent, so they are known to load
+// without it; with --peers, the MCP entry point loads too.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -29,15 +29,17 @@ const outcome = await javascriptSandbox.execute({
 assert.equal(outcome.ok, true, outcome.error);
 assert.equal(outcome.value, 42);
 
+// PostgresStore takes the application's pool, so it needs no pg of its own.
+assert.equal(typeof (await import("@swmansion/evoca/postgres")).PostgresStore, "function");
+
 if (withPeers) {
   assert.equal(typeof (await import("@swmansion/evoca/mcp")).createMcpServer, "function");
-  assert.equal(typeof (await import("@swmansion/evoca/postgres")).PostgresStore, "function");
 } else {
-  for (const peer of ["pg", "@modelcontextprotocol/sdk"]) {
-    const manifest = new URL(`node_modules/${peer}/package.json`, import.meta.url);
-    assert.equal(existsSync(manifest), false, `${peer} is installed`);
+  for (const absent of ["pg", "@modelcontextprotocol/sdk"]) {
+    const manifest = new URL(`node_modules/${absent}/package.json`, import.meta.url);
+    assert.equal(existsSync(manifest), false, `${absent} is installed`);
   }
 }
 
 const { version } = require("@swmansion/evoca/package.json");
-console.log(`@swmansion/evoca ${version}: checked ${withPeers ? "with" : "without"} its optional peers`);
+console.log(`@swmansion/evoca ${version}: checked ${withPeers ? "with" : "without"} its optional peer`);
