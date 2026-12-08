@@ -17,7 +17,7 @@ const connection = {
 /**
  * A pool on the test database, created on first use, or `undefined` when no
  * development Postgres answers on this machine - the tests that need one are
- * then skipped, loudly.
+ * then skipped, loudly, or fail with EVOCA_REQUIRE_POSTGRES=1, as in CI.
  */
 export async function testPool(): Promise<pg.Pool | undefined> {
   const admin = new pg.Client({ ...connection, database: "postgres" });
@@ -31,6 +31,7 @@ export async function testPool(): Promise<pg.Pool | undefined> {
       });
     }
   } catch (error) {
+    if (process.env.EVOCA_REQUIRE_POSTGRES === "1") throw error;
     console.warn(
       `Postgres tests skipped: no database reachable at ${HOST}:${PORT} (${String(error)})`,
     );
