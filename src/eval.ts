@@ -16,6 +16,7 @@ export type EvalConfig = Pick<
   | "bindingScope"
   | "maxBindingsBytes"
   | "maxMessageLength"
+  | "thinkingTimeout"
 >;
 
 export interface EvalRun {
@@ -58,11 +59,12 @@ export function runEval(run: EvalRun): Promise<EvalOutcome> {
     const invalid = sandbox.check(code);
     if (invalid !== undefined) return { ok: false, error: invalid };
 
-    const refusal = await guardRefusal(config.evalGuard, code, {
-      agent,
-      agentId: scope.agent?.agentId,
-      tools,
-    });
+    const refusal = await guardRefusal(
+      config.evalGuard,
+      code,
+      { agent, agentId: scope.agent?.agentId, tools },
+      { signal: run.signal, timeout: config.thinkingTimeout },
+    );
     if (refusal !== undefined) return { ok: false, error: refusal };
 
     // Tools see this evaluation's signal, so whatever they started is told
