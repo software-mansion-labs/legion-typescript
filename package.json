@@ -6,7 +6,7 @@
   "author": "Software Mansion",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/software-mansion/evoca.git"
+    "url": "git+https://github.com/software-mansion-labs/evoca-typescript.git"
   },
   "keywords": [
     "ai",
