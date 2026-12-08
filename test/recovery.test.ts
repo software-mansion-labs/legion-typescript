@@ -147,8 +147,12 @@ describe("resume", () => {
 
     const resumed = (await resume(agentId, { store })) as RunningAgent;
     running.push(resumed);
-    await eventually(async () => (await store.get(agentId))?.status === "idle");
+    // The claim marks the row idle at once; the turn's end clears the checkpoint.
+    await eventually(
+      async () => (await store.get(agentId))?.conversationState?.executorState === null,
+    );
 
+    expect((await store.get(agentId))?.status).toBe("idle");
     expect(script.requests).toHaveLength(1);
     expect(script.requests[0]?.messages.map((entry) => entry.type)).toEqual([
       "system",
@@ -419,6 +423,72 @@ describe("recoverInterrupted", () => {
     expect((await store.get(idle))?.conversationState?.executorState).not.toBeNull();
     expect((await store.get(child))?.status).toBe("running");
     expect((await store.get(outsideDriven))?.status).toBe("running");
+  });
+
+  test("one recovery that fails is logged, and the others are still recovered", async () => {
+    class FlakyStore extends RecordingStore {
+      broken = "";
+      override async save(payload: StorePayload): Promise<void> {
+        if (payload.agentId === this.broken && payload.agent) throw new Error("connection reset");
+        await super.save(payload);
+      }
+    }
+    const store = new FlakyStore({ persistenceFrequency: "step" });
+    const ids = [await interrupted(store), await interrupted(store), await interrupted(store)];
+    store.broken = ids[1] as string;
+    script = scriptedModel([returns("one"), returns("two")]);
+
+    const recovered = await recoverInterrupted({ stores: [store], scanLimit: 10, concurrency: 1 });
+    expect(recovered.sort()).toEqual([ids[0], ids[2]].sort());
+    expect(warnings).toEqual([expect.stringContaining(`Recovering the agent ${ids[1]} failed`)]);
+  });
+
+  test("a turn another recovery took from the store is finished there, not here", async () => {
+    class TakenStore extends RecordingStore {
+      override async claimRecovery(): Promise<boolean> {
+        return false;
+      }
+    }
+    const store = new TakenStore({ persistenceFrequency: "step" });
+    const agentId = await interrupted(store);
+    script = scriptedModel([]);
+
+    expect(await recover(agentId, { store })).toBe("already_running");
+    const resumed = (await resume(agentId, { store })) as RunningAgent;
+    running.push(resumed);
+    await sleep(20);
+    expect(script.requests).toHaveLength(0);
+    expect((await store.get(agentId))?.status).toBe("running");
+  });
+
+  test("a store claims an interrupted run once", async () => {
+    const store = new RecordingStore();
+    const agentId = await interrupted(store);
+    expect(await Promise.all([store.claimRecovery(agentId), store.claimRecovery(agentId)])).toEqual(
+      [true, false],
+    );
+    expect((await store.get(agentId))?.status).toBe("idle");
+    expect(await store.claimRecovery(uniqueId("missing"))).toBe(false);
+  });
+
+  test("a message sent while recovery finishes a turn is answered", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const agentId = await interrupted(store);
+    let release = () => {};
+    script = scriptedModel([
+      () => new Promise((resolve) => (release = () => resolve(returns("finished")))),
+      returns("hello again"),
+    ]);
+
+    const recovering = recover(agentId, { store });
+    await eventually(() => script.requests.length === 1);
+    const live = lookup(agentId) as RunningAgent;
+    const message = live.call("are you there?");
+    release();
+
+    expect(await message).toEqual({ status: "ok", result: "hello again" });
+    expect(await recovering).toBe("recovered");
+    expect(lookup(agentId)).toBeUndefined();
   });
 
   test("reads at most scanLimit conversations from each store and runs at most concurrency recoveries at once", async () => {

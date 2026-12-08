@@ -230,6 +230,15 @@ export class PostgresStore implements Store {
       [payload.agentId, ...Object.values(columns)],
     );
   }
+
+  async claimRecovery(agentId: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE ${this.table} SET status = 'idle', updated_at = now()
+        WHERE agent_id = $1 AND status = 'running'`,
+      [agentId],
+    );
+    return result.rowCount === 1;
+  }
 }
 
 const PAYLOAD_KEYS = new Set([

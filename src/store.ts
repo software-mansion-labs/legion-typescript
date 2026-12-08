@@ -72,6 +72,13 @@ export interface Store {
   list(limit: number): Promise<StorePayload[]>;
   /** Saves a partial update. Throws when it cannot. */
   save(payload: StorePayload): Promise<void>;
+  /**
+   * Takes an interrupted run for recovery: sets its status from `"running"`
+   * to `"idle"` in one atomic step, and resolves whether this call did. With
+   * it, processes that recover at once finish each turn once; without it,
+   * recovery is safe in one process only.
+   */
+  claimRecovery?(agentId: string): Promise<boolean>;
   /** Default `"turn"`. */
   readonly persistenceFrequency?: PersistenceFrequency;
 }

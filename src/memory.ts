@@ -55,6 +55,13 @@ export class MemoryStore implements Store {
       updatedAt: Date.now(),
     });
   }
+
+  async claimRecovery(agentId: string): Promise<boolean> {
+    const row = rows(this).get(agentId);
+    if (row?.status !== "running") return false;
+    rows(this).set(agentId, { ...row, status: "idle", updatedAt: Date.now() });
+    return true;
+  }
 }
 
 function rows(store: MemoryStore): Map<string, Row> {

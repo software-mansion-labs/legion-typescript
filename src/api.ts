@@ -1,5 +1,5 @@
 import { type Agent, definedAgent } from "./agent.js";
-import { currentConfiguration } from "./config.js";
+import { currentConfiguration, logger } from "./config.js";
 import { inspect, isWellFormedText } from "./messages.js";
 import { liveAgent } from "./registry.js";
 import {
@@ -145,7 +145,11 @@ export type RecoverResult = "recovered" | "already_running" | "not_recoverable";
  * too could do the same work twice. Unlike `resume`, no live agent is
  * returned - a temporary one drives the turn to its end and stops.
  *
- * The recovered turn was already allowed, so it is not rate limited.
+ * The recovered turn was already allowed, so it is not rate limited. A store
+ * with `claimRecovery`, as both built-in ones have, hands each turn to one
+ * recovery, whatever the processes that try; a turn interrupted again while
+ * recovered is not recovered a second time. An agent id is otherwise driven
+ * by one process at a time: run each conversation in one process.
  */
 export async function recover(agentId: string, options: StartOptions = {}): Promise<RecoverResult> {
   const store = requiredStore(options, "recover");
@@ -168,6 +172,8 @@ export async function recover(agentId: string, options: StartOptions = {}): Prom
       { rateLimit: { rules: [] }, ...options, agentId, store },
       "recover",
     );
+    // Taken by another recovery between the read above and the claim.
+    if (!continued) return "already_running";
     await continued;
     return "recovered";
   } catch (error) {
@@ -187,7 +193,8 @@ export interface RecoveryOptions {
 /**
  * Recovers every interrupted root run among the newest conversations of
  * `stores`. Call it once when the application starts, after the modules that
- * define its agents are loaded. Returns the ids it recovered.
+ * define its agents are loaded. Returns the ids it recovered; one that fails
+ * is logged and the others go on.
  */
 export async function recoverInterrupted(options: RecoveryOptions): Promise<string[]> {
   const interrupted: { store: Store; agentId: string }[] = [];
@@ -206,8 +213,12 @@ export async function recoverInterrupted(options: RecoveryOptions): Promise<stri
   const recovered: string[] = [];
   const workers = Array.from({ length: Math.max(1, options.concurrency ?? 3) }, async () => {
     for (let next = interrupted.shift(); next; next = interrupted.shift()) {
-      if ((await recover(next.agentId, { store: next.store })) === "recovered") {
-        recovered.push(next.agentId);
+      try {
+        if ((await recover(next.agentId, { store: next.store })) === "recovered") {
+          recovered.push(next.agentId);
+        }
+      } catch (error) {
+        logger().error(`Recovering the agent ${next.agentId} failed: ${inspect(error)}`);
       }
     }
   });

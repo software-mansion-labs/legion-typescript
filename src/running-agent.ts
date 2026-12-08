@@ -245,13 +245,14 @@ export class RunningAgent<Output = unknown> {
 
   /**
    * @internal The one way to start an agent. `continued` settles when the
-   * turn a resume or recovery had to finish is over.
+   * turn a resume or recovery had to finish is over, and is `undefined` when
+   * there was none to finish.
    */
   static async start<Output>(
     agent: Agent<Output>,
     options: StartOptions,
     mode: StartMode,
-  ): Promise<{ running: RunningAgent<Output>; continued: Promise<void> }> {
+  ): Promise<{ running: RunningAgent<Output>; continued: Promise<void> | undefined }> {
     const running = new RunningAgent(agent, options);
 
     let interrupted: ExecutorState | null | undefined;
@@ -262,14 +263,14 @@ export class RunningAgent<Output = unknown> {
       throw error;
     }
 
-    let continued = Promise.resolve();
+    let continued: Promise<void> | undefined;
     if (interrupted !== undefined) {
       const executorState = interrupted;
       continued = running.#enqueue(async () => {
         await running.#runTurn(executorState, running.#lifetime.signal);
       });
       if (mode === "recover") {
-        continued = continued.finally(() => running.stop());
+        continued = continued.finally(() => running.#stopWhenIdle());
       } else {
         continued.catch((error: unknown) => {
           if (!running.#closed)
@@ -281,6 +282,17 @@ export class RunningAgent<Output = unknown> {
     }
 
     return { running, continued };
+  }
+
+  // A recovery's agent stops once it is idle: messages sent while it
+  // finished the turn - users who were mid-chat during a deploy - are
+  // answered first.
+  async #stopWhenIdle(): Promise<void> {
+    for (let tail = this.#tail; ; tail = this.#tail) {
+      await tail;
+      if (tail === this.#tail) break;
+    }
+    await this.stop();
   }
 
   /** Whether the agent is still running. */
@@ -436,7 +448,10 @@ export class RunningAgent<Output = unknown> {
     const interrupted = state?.executorState ?? null;
     // Only a turn whose process died under it is finished: one its caller
     // gave up on, or that was killed, was saved idle.
-    const continuing = mode !== "normal" && stored?.status === "running" && unfinishedTurn(state);
+    const unfinished = mode !== "normal" && stored?.status === "running" && unfinishedTurn(state);
+    // Another process may be finishing the same turn: only the one that
+    // takes it from the store does, and the others leave the row to it.
+    const continuing = unfinished && ((await this.#store?.claimRecovery?.(this.id)) ?? true);
     this.#messages = [message("system", prompt), ...(state?.messages ?? [])];
     this.#baseBindings = state?.baseBindings;
     this.#bindings = state?.bindings;
@@ -462,7 +477,7 @@ export class RunningAgent<Output = unknown> {
       usage: this.#usage,
       // A turn left running and not finished now is over, and must hold no
       // `maxRunningAgents` slot or be finished at the next boot.
-      ...(stored?.status === "running" && !continuing
+      ...(stored?.status === "running" && !unfinished
         ? { status: "idle" as const, conversationState: this.#conversationState() }
         : {}),
     });
