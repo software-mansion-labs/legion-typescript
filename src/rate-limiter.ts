@@ -1,6 +1,6 @@
 import { currentConfiguration, logger } from "./config.js";
 import { inspect } from "./messages.js";
-import type { Store } from "./store.js";
+import type { Store, UsageEntry } from "./store.js";
 import { currentScope } from "./vault.js";
 
 /**
@@ -74,14 +74,24 @@ export interface RateLimiter {
    * exceeded. Rules are allowed together or denied together. Any other error
    * propagates, so a limiter that cannot reach its state fails the agent
    * rather than silently allowing it.
+   *
+   * `spend.evals` is what an allowed call is about to spend. A limiter that
+   * counts `maxEvals` records it along with the check, in the same atomic
+   * step, so calls racing for the last evaluation cannot all be allowed.
    */
-  enforce(agentId: string, rules: readonly CompleteRule[]): Promise<void>;
+  enforce(agentId: string, rules: readonly CompleteRule[], spend?: Spend): Promise<void>;
   /**
    * Called when an agent starts with rules, with the store it will save to.
    * A limiter that counts what a store records throws here when the store is
    * not the one it reads.
    */
   checkStore?(store: Store | undefined, trackUsage: boolean, rules: readonly CompleteRule[]): void;
+}
+
+/** What an allowed call spends at once, for the limiter to record with its check. */
+export interface Spend {
+  /** The call runs one evaluation. */
+  evals?: 1;
 }
 
 export interface RateLimitOptions {
@@ -246,6 +256,11 @@ export function findViolations(usage: MeasuredUsage, policy: Policy): LimitName[
     violations.push("maxEvals");
   }
   return violations;
+}
+
+/** The usage entry an evaluation counted at the check leaves, until the agent saves its own. */
+export function spentEval(at: number): UsageEntry {
+  return { at, evals: 1, messageIndex: null };
 }
 
 /** The limits among `rules` that are counted from what a store records. */

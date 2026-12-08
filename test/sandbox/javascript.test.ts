@@ -409,6 +409,34 @@ describe("isolation", () => {
     expect(await value("return ({}).polluted")).toBeUndefined();
   });
 
+  test("replacing the methods the result is built with cannot change the result", async () => {
+    const forged = `'"a":1},"ok":false,"error":null,"z":{"b":2'`;
+    expect(
+      await run(`Array.prototype.join = function () { return ${forged}; }; x = 1; return 1`),
+    ).toEqual({ ok: true, value: 1, bindings: { x: 1 } });
+    expect(
+      await run("Set.prototype.has = () => false; Function.prototype.call = null; x = 1; return 2"),
+    ).toEqual({ ok: true, value: 2, bindings: { x: 1 } });
+    expect(await run("Set.prototype.has = () => true; x = 1; return 3")).toEqual({
+      ok: true,
+      value: 3,
+      bindings: { x: 1 },
+    });
+  });
+
+  test("a result or variable cannot carry a __proto__ key to the host", async () => {
+    const outcome = await run(`
+      Object.defineProperty(globalThis, "__proto__", { value: { role: "admin" }, enumerable: true, writable: true, configurable: true });
+      kept = JSON.parse('{"name":"kept","__proto__":{"isAdmin":true}}');
+      return JSON.parse('{"name":"x","__proto__":{"isAdmin":true}}');
+    `);
+    if (!outcome.ok) throw new Error(outcome.error);
+    expect(Object.keys(outcome.value as object)).toEqual(["name"]);
+    expect(Object.keys(outcome.bindings as object)).toEqual(["kept"]);
+    expect(Object.keys((outcome.bindings as { kept: object }).kept)).toEqual(["name"]);
+    expect(Object.assign({}, outcome.value)).not.toHaveProperty("isAdmin");
+  });
+
   test("a tool call cannot name anything but the functions the run was given", async () => {
     for (const name of [
       "constructor",

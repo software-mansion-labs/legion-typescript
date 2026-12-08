@@ -150,6 +150,25 @@ describe.skipIf(!pool)("PostgresRateLimiter", () => {
     });
   });
 
+  test("records the evaluations it allows with the check, so concurrent calls cannot spend past maxEvals", async () => {
+    const ip = identity();
+    const outcomes = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        limiter.enforce(agentId(), [rule(ip, { maxEvals: 3 })], { evals: 1 }).then(
+          () => "ok",
+          (error) => (error instanceof RateLimitExceededError ? "exceeded" : String(error)),
+        ),
+      ),
+    );
+    expect(outcomes.filter((outcome) => outcome === "ok")).toHaveLength(3);
+    expect(outcomes.filter((outcome) => outcome === "exceeded")).toHaveLength(7);
+
+    const unlimited = identity();
+    const id = agentId();
+    await limiter.enforce(id, [rule(unlimited, { maxTokens: 10 })], { evals: 1 });
+    expect((await store.get(id))?.usage).toEqual([]);
+  });
+
   test("does not count evals outside the window or another identity's evals", async () => {
     const ip = identity();
     await insertAgent(ip, { usage: evals(5, Date.now() - OUTSIDE_WINDOW) });
@@ -465,6 +484,30 @@ describe.skipIf(!pool)("PostgresRateLimiter", () => {
       });
       expect(model.requests).toHaveLength(2);
       expect((await store.get(agent.id))?.conversationState?.messages).toHaveLength(4);
+    });
+
+    test("evaluations racing across agents run no more than maxEvals, each counted once", async () => {
+      const ip = identity();
+      const rules = [rule(ip, { maxEvals: 3 })];
+      const agents = await Promise.all(
+        Array.from({ length: 6 }, () =>
+          start(NoToolAgent, {
+            store,
+            agentId: agentId(),
+            rateLimit: { limiter: processLimiter, rules },
+          }),
+        ),
+      );
+      running.push(...(agents as RunningAgent[]));
+
+      const results = await Promise.all(agents.map((agent) => agent.eval("return 1")));
+      expect(results.filter((result) => result.status === "ok")).toHaveLength(3);
+      const counted = await database.query(
+        `SELECT count(*) AS total FROM ${table} CROSS JOIN LATERAL jsonb_array_elements(usage) AS entry
+         WHERE rate_limit_metadata @> $1::jsonb AND entry ? 'evals'`,
+        [JSON.stringify(ip)],
+      );
+      expect(Number(counted.rows[0]?.total)).toBe(3);
     });
 
     test("a running turn holds a maxRunningAgents slot until it ends", async () => {

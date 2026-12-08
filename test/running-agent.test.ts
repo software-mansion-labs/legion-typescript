@@ -6,6 +6,7 @@ import {
   agentTool,
   configure,
   defineAgent,
+  defineTool,
   type EvalResult,
   execute,
   image,
@@ -1281,6 +1282,77 @@ describe("rate limiting", () => {
     expect(await a.call("again")).toEqual({ status: "ok", result: "a" });
     expect(await b.call("again")).toEqual({ status: "ok", result: "b again" });
     expect((await store.get(chatA))?.startedAt).toEqual(yesterday);
+  });
+
+  describe("maxEvals", () => {
+    let sent = 0;
+    const Mailer = defineTool({
+      name: "Mailer",
+      description: "send()",
+      functions: { send: async () => void sent++ },
+    });
+    const MailingAgent = defineAgent({
+      name: "MailingAgent",
+      description: "Sends mail.",
+      tools: [Mailer],
+    });
+    const limited = (maxEvals: number) => {
+      const store = new MemoryStore();
+      const rules = [{ identity: { ip: uniqueId() }, policy: { windowMs: 60_000, maxEvals } }];
+      return { store, rateLimit: { limiter: new MemoryRateLimiter({ store }), rules } };
+    };
+
+    beforeEach(() => {
+      sent = 0;
+    });
+
+    test("evaluations racing for the last ones allowed run no more than maxEvals", async () => {
+      const options = limited(3);
+      const agents = await Promise.all(
+        Array.from({ length: 10 }, () => started(MailingAgent, options)),
+      );
+      const results = await Promise.all(
+        agents.map((agent) => agent.eval("await Mailer.send(); return 1")),
+      );
+
+      expect(results.filter((result) => result.status === "ok")).toHaveLength(3);
+      expect(results.filter((result) => result.status === "cancel")).toHaveLength(7);
+      expect(sent).toBe(3);
+    });
+
+    test("an evaluation counts whatever its code does to the result", async () => {
+      const options = limited(2);
+      const agent = await started(MailingAgent, options);
+      const forged = `await Mailer.send(); Array.prototype.join = function () { return '"a":1},"ok":false,"error":null,"z":{"b":2'; }; return 1`;
+      const results = [];
+      for (let round = 0; round < 4; round++) {
+        results.push(await agent.eval(forged).then((result) => result.status, String));
+      }
+
+      expect(results).toEqual(["ok", "ok", "cancel", "cancel"]);
+      expect(sent).toBe(2);
+      const usage = (await options.store.get(agent.id))?.usage ?? [];
+      expect(usage.filter((entry) => entry.evals)).toHaveLength(2);
+    });
+
+    test("an evaluation its caller gives up on still counts", async () => {
+      const options = limited(1);
+      const agent = await started(MailingAgent, options);
+      const controller = new AbortController();
+      const call = agent.eval("await Mailer.send(); while (true) {}", {
+        signal: controller.signal,
+        timeout: 60_000,
+      });
+      await eventually(() => sent === 1);
+      controller.abort(new Error("cancelled"));
+      await expect(call).rejects.toThrow("cancelled");
+
+      expect(await agent.eval("await Mailer.send(); return 1")).toMatchObject({
+        status: "cancel",
+        violations: ["maxEvals"],
+      });
+      expect(sent).toBe(1);
+    });
   });
 
   test("a start without a maxAgents rule is not checked", async () => {

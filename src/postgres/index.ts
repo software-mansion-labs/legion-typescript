@@ -7,6 +7,8 @@ import {
   type Policy,
   RateLimitExceededError,
   type RateLimiter,
+  type Spend,
+  spentEval,
   storeBackedLimits,
 } from "../rate-limiter.js";
 import { isRunning } from "../registry.js";
@@ -338,7 +340,7 @@ export class PostgresRateLimiter implements RateLimiter {
     this.#isRunning = options.isRunning ?? isRunning;
   }
 
-  async enforce(agentId: string, rules: readonly CompleteRule[]): Promise<void> {
+  async enforce(agentId: string, rules: readonly CompleteRule[], spend: Spend = {}): Promise<void> {
     if (typeof agentId !== "string" || !Array.isArray(rules)) {
       throw new TypeError("enforce takes an agent id and a list of rules");
     }
@@ -375,6 +377,15 @@ export class PostgresRateLimiter implements RateLimiter {
         if (violations.length > 0) {
           throw new RateLimitExceededError(agentId, rule.identity, rule.policy, usage, violations);
         }
+      }
+
+      // Recorded under the same locks, so the next call for these identities
+      // counts it. The agent's next save replaces it with its own entry.
+      if (spend.evals && rules.some((rule) => rule.policy.maxEvals !== undefined)) {
+        await connection.query(
+          `UPDATE ${table} SET usage = usage || $2::jsonb, updated_at = now() WHERE agent_id = $1`,
+          [agentId, JSON.stringify([spentEval(now.getTime())])],
+        );
       }
     });
   }

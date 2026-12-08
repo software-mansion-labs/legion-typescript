@@ -221,19 +221,31 @@ async function callTool(
   }
 }
 
-function outcome(responseText: string): EvalOutcome {
-  let response:
-    | { ok: true; value?: unknown; bindings: Record<string, unknown> }
-    | { ok: false; error: string };
-  try {
-    response = JSON.parse(responseText);
-  } catch {
-    return { ok: false, error: "evaluation crashed: the sandbox returned a malformed result" };
-  }
+const MALFORMED = "evaluation crashed: the sandbox returned a malformed result";
 
-  if (response.ok) return { ok: true, value: response.value, bindings: response.bindings };
+// The response is built inside the guest, so its shape is checked, and its
+// `__proto__` keys dropped before they reach the application.
+function outcome(responseText: string): EvalOutcome {
+  let response: unknown;
+  try {
+    response = JSON.parse(responseText, withoutProto);
+  } catch {
+    return { ok: false, error: MALFORMED };
+  }
+  if (!isRecord(response)) return { ok: false, error: MALFORMED };
+
+  if (response.ok === true && isRecord(response.bindings)) {
+    return { ok: true, value: response.value, bindings: response.bindings };
+  }
+  if (response.ok !== false || typeof response.error !== "string") {
+    return { ok: false, error: MALFORMED };
+  }
   if (/out of memory/i.test(response.error)) return { ok: false, error: MEMORY_LIMIT_ERROR };
   return { ok: false, error: response.error };
+}
+
+function withoutProto(key: string, value: unknown): unknown {
+  return key === "__proto__" ? undefined : value;
 }
 
 // What JSON has no form for: a Map crosses as an object, a Set as an array,

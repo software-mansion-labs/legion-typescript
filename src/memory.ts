@@ -5,6 +5,8 @@ import {
   type Policy,
   RateLimitExceededError,
   type RateLimiter,
+  type Spend,
+  spentEval,
   storeBackedLimits,
 } from "./rate-limiter.js";
 import { isRunning } from "./registry.js";
@@ -91,7 +93,7 @@ export class MemoryRateLimiter implements RateLimiter {
     this.#store = options.store ?? new MemoryStore();
   }
 
-  async enforce(agentId: string, rules: readonly CompleteRule[]): Promise<void> {
+  async enforce(agentId: string, rules: readonly CompleteRule[], spend: Spend = {}): Promise<void> {
     const table = rows(this.#store);
     const previous = table.get(agentId);
     const now = Date.now();
@@ -117,6 +119,9 @@ export class MemoryRateLimiter implements RateLimiter {
         else table.delete(agentId);
         throw new RateLimitExceededError(agentId, rule.identity, rule.policy, usage, violations);
       }
+    }
+    if (spend.evals && rules.some((rule) => rule.policy.maxEvals !== undefined)) {
+      row.usage = [...(row.usage ?? []), spentEval(now)];
     }
   }
 

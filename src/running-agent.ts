@@ -28,6 +28,7 @@ import {
   type RateLimitOptions,
   type ResolvedRateLimit,
   resolveRateLimit,
+  type Spend,
 } from "./rate-limiter.js";
 import { claim, release } from "./registry.js";
 import type { EvalOutcome, Sandbox } from "./sandbox/sandbox.js";
@@ -702,7 +703,9 @@ export class RunningAgent<Output = unknown> {
     const refusal = this.#evalRefusal(code, options);
     if (refusal !== undefined) return { status: "error", text: refusal };
 
-    const violations = await this.#enforceRateLimit(this.#rateLimit.rules);
+    // The evaluation is counted with the check, so a burst cannot run more
+    // than maxEvals, and one its caller gives up on still counts.
+    const violations = await this.#enforceRateLimit(this.#rateLimit.rules, { evals: 1 });
     if (violations) return { status: "cancel", reason: "rate_limited", violations };
 
     const excluded = options.excludeTools ?? [];
@@ -808,11 +811,14 @@ export class RunningAgent<Output = unknown> {
     return undefined;
   }
 
-  async #enforceRateLimit(rules: readonly CompleteRule[]): Promise<LimitName[] | undefined> {
+  async #enforceRateLimit(
+    rules: readonly CompleteRule[],
+    spend?: Spend,
+  ): Promise<LimitName[] | undefined> {
     const { limiter } = this.#rateLimit;
     if (!limiter || rules.length === 0) return undefined;
     try {
-      await limiter.enforce(this.id, rules);
+      await limiter.enforce(this.id, rules, spend);
       return undefined;
     } catch (error) {
       if (!(error instanceof RateLimitExceededError)) throw error;

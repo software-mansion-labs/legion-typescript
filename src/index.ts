@@ -71,6 +71,7 @@ export {
   type ResolvedRateLimit,
   type Rule,
   resolveRateLimit,
+  type Spend,
 } from "./rate-limiter.js";
 export {
   AgentAlreadyStartedError,
