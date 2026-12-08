@@ -227,6 +227,22 @@ describe.skipIf(!pool)("PostgresStore", () => {
     await second.stop();
   });
 
+  test("processes that migrate at once, as several booting together do, all succeed", async () => {
+    for (let round = 0; round < 3; round++) {
+      const scratch = uniqueTable();
+      const results = await Promise.allSettled(
+        Array.from({ length: 3 }, () => migrate(database, { table: scratch })),
+      );
+      expect(results.filter((result) => result.status === "rejected")).toEqual([]);
+      expect(await migratedVersion(database, { table: scratch })).toBe(1);
+      const rollbacks = await Promise.allSettled(
+        Array.from({ length: 3 }, () => rollback(database, { table: scratch })),
+      );
+      expect(rollbacks.filter((result) => result.status === "rejected")).toEqual([]);
+      expect(await migratedVersion(database, { table: scratch })).toBe(0);
+    }
+  });
+
   test("the migration can be rolled back, reapplied, and rerun safely", async () => {
     const scratch = uniqueTable();
     expect(await migratedVersion(database, { table: scratch })).toBe(0);

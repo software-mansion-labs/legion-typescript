@@ -61,8 +61,11 @@ export async function migratedVersion(
   pool: PostgresPool,
   options: MigrationOptions = {},
 ): Promise<number> {
-  const table = checkedTable(options.table);
-  const result = await pool.query(
+  return readVersion(pool, checkedTable(options.table));
+}
+
+async function readVersion(connection: Queryable, table: string): Promise<number> {
+  const result = await connection.query(
     `SELECT pg_catalog.obj_description(pg_class.oid, 'pg_class') AS version
        FROM pg_class
       WHERE pg_class.relname = $1 AND pg_catalog.pg_table_is_visible(pg_class.oid)`,
@@ -72,18 +75,27 @@ export async function migratedVersion(
   return Number.isInteger(version) ? version : 0;
 }
 
+// Processes that migrate at once, as several booting together do, take
+// turns, and each reads the version the one before it left.
+async function lockedVersion(connection: Queryable, table: string): Promise<number> {
+  await connection.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`evoca_migrate:${table}`]);
+  return readVersion(connection, table);
+}
+
 /**
  * Creates or upgrades the table the store and the rate limiter share.
- * Versioned and safe to run on every boot: only versions that have not run
- * are applied, and the version reached is recorded in the table's comment.
+ * Versioned and safe to run on every boot, by any number of processes at
+ * once: only versions that have not run are applied, and the version reached
+ * is recorded in the table's comment.
  */
 export async function migrate(pool: PostgresPool, options: MigrationOptions = {}): Promise<void> {
   const table = checkedTable(options.table);
   const target = options.version ?? CURRENT_VERSION;
-  const current = await migratedVersion(pool, options);
-  if (current >= target) return;
+  if ((await readVersion(pool, table)) >= target) return;
 
   await inTransaction(pool, async (connection) => {
+    const current = await lockedVersion(connection, table);
+    if (current >= target) return;
     for (let version = current + 1; version <= target; version++) {
       for (const statement of UP[version]?.(table) ?? []) await connection.query(statement);
     }
@@ -95,10 +107,11 @@ export async function migrate(pool: PostgresPool, options: MigrationOptions = {}
 export async function rollback(pool: PostgresPool, options: MigrationOptions = {}): Promise<void> {
   const table = checkedTable(options.table);
   const target = options.version ?? 0;
-  const current = await migratedVersion(pool, options);
-  if (current <= target) return;
+  if ((await readVersion(pool, table)) <= target) return;
 
   await inTransaction(pool, async (connection) => {
+    const current = await lockedVersion(connection, table);
+    if (current <= target) return;
     for (let version = current; version > target; version--) {
       for (const statement of DOWN[version]?.(table) ?? []) await connection.query(statement);
     }
