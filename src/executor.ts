@@ -1,6 +1,7 @@
-import type { ActionType, Agent, JsonSchema } from "./agent.js";
+import { type ActionType, type Agent, type JsonSchema, TEXT_OUTPUT } from "./agent.js";
 import type { AgentConfig } from "./config.js";
 import { formatResult, runEval } from "./eval.js";
+import { schemaMismatch } from "./json-schema.js";
 import { inspect, type Message, message, truncateContent } from "./messages.js";
 import { generateObject, isConfigurationError } from "./model.js";
 import type { Sandbox } from "./sandbox/sandbox.js";
@@ -250,8 +251,21 @@ export async function runExecutor(run: ExecutorRun): Promise<ExecutorResult> {
     ];
 
     if (action.action === "eval_and_complete") {
+      // Null is the result of a turn that has none, as `done` ends one. An
+      // agent defined without a schema takes whatever its code returns.
+      const result = evaluation.value ?? null;
+      const mismatch =
+        result === null || agent.outputSchema === TEXT_OUTPUT
+          ? undefined
+          : schemaMismatch(result, agent.outputSchema);
+      if (mismatch !== undefined) {
+        return failed(
+          `The code ran and what it did stands, but the turn cannot end with its result: ${mismatch}. ` +
+            "Finish with a result that matches the output schema, without repeating what the code already did.",
+        );
+      }
       await checkpoint({ phase: "completing", iteration, retries: 0 });
-      return { status: "ok", result: evaluation.value ?? null };
+      return { status: "ok", result };
     }
 
     iteration += 1;

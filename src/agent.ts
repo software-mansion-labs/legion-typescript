@@ -14,6 +14,9 @@ export const ACTION_TYPES: readonly ActionType[] = [
 
 export type JsonSchema = Readonly<Record<string, unknown>>;
 
+/** The schema of an agent defined without one: its result is text, though code may finish with any value. */
+export const TEXT_OUTPUT: JsonSchema = Object.freeze({ type: "string" });
+
 export interface AgentDefinition extends Partial<AgentConfig> {
   /**
    * Names the agent in logs, in a store, and as the global a parent agent's
@@ -30,7 +33,11 @@ export interface AgentDefinition extends Partial<AgentConfig> {
    * instructions are always generated.
    */
   systemPrompt?: string | (() => string);
-  /** JSON Schema of the result the agent returns. Default: a string. */
+  /**
+   * JSON Schema of the result the agent returns. Default: a string. A result
+   * the agent's code finishes with that does not match a schema given here
+   * goes back to the model to fix, like a failed evaluation.
+   */
   outputSchema?: JsonSchema;
   /**
    * The actions the model may answer with. Default: all four. An agent
@@ -99,7 +106,7 @@ export class Agent<Output = string> {
     this.description = description;
     this.tools = [...(tools ?? [])];
     this.systemPrompt = systemPrompt;
-    this.outputSchema = outputSchema ?? { type: "string" };
+    this.outputSchema = outputSchema ?? TEXT_OUTPUT;
     this.actionTypes = actionTypes ?? ACTION_TYPES;
     this.config = pickConfig(settings);
   }
