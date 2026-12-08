@@ -2,7 +2,7 @@ import type { ActionType, Agent, JsonSchema } from "./agent.js";
 import type { AgentConfig } from "./config.js";
 import { formatResult, runEval } from "./eval.js";
 import { inspect, type Message, message, truncateContent } from "./messages.js";
-import { generateObject } from "./model.js";
+import { generateObject, isConfigurationError } from "./model.js";
 import type { Sandbox } from "./sandbox/sandbox.js";
 import type { ExecutorState, UsageEntry } from "./store.js";
 import { Telemetry } from "./telemetry.js";
@@ -188,6 +188,8 @@ export async function runExecutor(run: ExecutorRun): Promise<ExecutorResult> {
         } catch (error) {
           // The turn itself was stopped: that is not the model failing.
           if (run.signal?.aborted) throw run.signal.reason;
+          // Asking again cannot fix the application's setup, so the turn fails with the cause.
+          if (isConfigurationError(error)) throw error;
           const reason = error instanceof Error ? error.message : inspect(error);
           return [{ error: `LLM request failed: ${reason}` }, { error }];
         }

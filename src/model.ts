@@ -74,6 +74,35 @@ export async function generateObject(
   return { object: result.toolCalls[0]?.input, usage: { ...result.usage } };
 }
 
+/**
+ * Loads the provider of a `provider:model` string, so that a typo or a
+ * provider package that is not installed fails when an agent starts.
+ */
+export async function checkModel(model: ModelReference): Promise<void> {
+  if (typeof model === "string") await languageModelFor(model);
+}
+
+// Statuses a provider answers when the application's setup is wrong: a key
+// it refuses, or a model it does not have.
+const SETUP_STATUSES = new Set([401, 403, 404]);
+
+/**
+ * Whether a model request failed on the application's setup - no API key, a
+ * key the provider refuses, a model it does not have - which asking again
+ * cannot fix.
+ */
+export function isConfigurationError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { name, statusCode, lastError } = error as {
+    name?: unknown;
+    statusCode?: unknown;
+    lastError?: unknown;
+  };
+  if (name === "AI_RetryError") return isConfigurationError(lastError);
+  if (name === "AI_LoadAPIKeyError" || name === "AI_NoSuchModelError") return true;
+  return name === "AI_APICallError" && SETUP_STATUSES.has(statusCode as number);
+}
+
 async function languageModelFor(reference: string): Promise<Exclude<LanguageModel, string>> {
   const separator = reference.indexOf(":");
   if (separator <= 0 || separator === reference.length - 1) {

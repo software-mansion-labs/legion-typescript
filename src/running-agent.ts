@@ -19,6 +19,7 @@ import {
   truncateContent,
   userContent,
 } from "./messages.js";
+import { checkModel } from "./model.js";
 import { systemPrompt } from "./prompt.js";
 import {
   type CompleteRule,
@@ -364,6 +365,7 @@ export class RunningAgent<Output = unknown> {
   async #initialize(mode: StartMode): Promise<ExecutorState | null | undefined> {
     this.#sandbox =
       this.#config.sandbox ?? (await import("./sandbox/javascript.js")).javascriptSandbox;
+    await checkModel(this.#config.model);
 
     const stored = await this.#store?.get(this.id);
     if (stored?.agent !== undefined && stored.agent !== this.agent.name) {

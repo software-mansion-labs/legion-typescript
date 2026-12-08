@@ -1,6 +1,16 @@
+import { createOpenAI } from "@ai-sdk/openai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, test } from "vitest";
-import { defineAgent, execute, image, imageUrl, registerProvider, text } from "../src/index.js";
+import {
+  defineAgent,
+  execute,
+  image,
+  imageUrl,
+  lookup,
+  registerProvider,
+  start,
+  text,
+} from "../src/index.js";
 import { message } from "../src/messages.js";
 import { generateObject } from "../src/model.js";
 import { returns } from "./support/scripted-model.js";
@@ -121,6 +131,71 @@ describe("AI SDK models", () => {
       status: "cancel",
       reason: "reached_max_retries",
     });
+  });
+});
+
+describe("configuration errors", () => {
+  // Asking the model again cannot fix them, so they fail the start or the
+  // call with their cause instead of ending as a bare reached_max_retries.
+  test("a model string that names no model or no installed provider fails the start", async () => {
+    const Misspelled = defineAgent({ name: "Misspelled", description: "x", model: "gpt-5" });
+    await expect(start(Misspelled, { agentId: undefined })).rejects.toThrow(
+      'expected model to be a "provider:model" string, got: "gpt-5"',
+    );
+    const Uninstalled = defineAgent({
+      name: "Uninstalled",
+      description: "x",
+      model: "nonexistent-provider:large",
+    });
+    await expect(execute(Uninstalled, "hi")).rejects.toThrow(
+      'the model provider "nonexistent-provider" is not available',
+    );
+  });
+
+  test("a missing API key fails the call instead of being retried", async () => {
+    const saved = process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    const requests: unknown[] = [];
+    const provider = createOpenAI({
+      fetch: async (...parameters) => {
+        requests.push(parameters);
+        throw new Error("no network in the offline suite");
+      },
+    });
+    try {
+      const Keyless = defineAgent({
+        name: "Keyless",
+        description: "x",
+        model: provider("gpt-5.6-luna"),
+        maxRetries: 3,
+      });
+      await expect(execute(Keyless, "hi")).rejects.toThrow(/API key is missing/);
+      expect(requests).toEqual([]);
+    } finally {
+      if (saved !== undefined) process.env.OPENAI_API_KEY = saved;
+    }
+  });
+
+  test("a key or a model the provider refuses fails the call, and the agent lives on", async () => {
+    let requests = 0;
+    const refusing = new MockLanguageModelV4({
+      doGenerate: async () => {
+        requests++;
+        throw Object.assign(new Error("Incorrect API key provided"), {
+          name: "AI_APICallError",
+          statusCode: 401,
+        });
+      },
+    });
+    const Refused = defineAgent({ name: "Refused", description: "x", model: refusing });
+    const agent = await start(Refused);
+    try {
+      await expect(agent.call("hi")).rejects.toThrow("Incorrect API key provided");
+      expect(requests).toBe(1);
+      expect(lookup(agent.id)).toBe(agent);
+    } finally {
+      await agent.stop();
+    }
   });
 });
 
