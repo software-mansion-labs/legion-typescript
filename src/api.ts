@@ -12,7 +12,7 @@ import {
   type TurnResult,
   unfinishedTurn,
 } from "./running-agent.js";
-import type { Store } from "./store.js";
+import type { Store, StorePayload } from "./store.js";
 import { currentScope, withoutReservedKeys } from "./vault.js";
 
 /**
@@ -188,6 +188,15 @@ export interface RecoveryOptions {
   scanLimit: number;
   /** Recoveries in flight at once. Default 3. */
   concurrency?: number;
+  /**
+   * What each recovered agent starts with, from its saved row: the vault its
+   * tools read, a rate limit. A row is data anyone with write access to the
+   * table can forge, so derive whom the agent acts for from it with care.
+   * Default: none.
+   */
+  startOptions?: (
+    stored: StorePayload,
+  ) => Omit<StartOptions, "agentId" | "store" | "signal"> | undefined;
 }
 
 /**
@@ -197,7 +206,7 @@ export interface RecoveryOptions {
  * is logged and the others go on.
  */
 export async function recoverInterrupted(options: RecoveryOptions): Promise<string[]> {
-  const interrupted: { store: Store; agentId: string }[] = [];
+  const interrupted: { store: Store; stored: StorePayload }[] = [];
   for (const store of options.stores) {
     for (const stored of await store.list(options.scanLimit)) {
       if (
@@ -205,7 +214,7 @@ export async function recoverInterrupted(options: RecoveryOptions): Promise<stri
         stored.parentAgentId === undefined &&
         unfinishedTurn(stored.conversationState)
       ) {
-        interrupted.push({ store, agentId: stored.agentId });
+        interrupted.push({ store, stored });
       }
     }
   }
@@ -213,12 +222,14 @@ export async function recoverInterrupted(options: RecoveryOptions): Promise<stri
   const recovered: string[] = [];
   const workers = Array.from({ length: Math.max(1, options.concurrency ?? 3) }, async () => {
     for (let next = interrupted.shift(); next; next = interrupted.shift()) {
+      const { agentId } = next.stored;
       try {
-        if ((await recover(next.agentId, { store: next.store })) === "recovered") {
-          recovered.push(next.agentId);
+        const startOptions = options.startOptions?.(next.stored) ?? {};
+        if ((await recover(agentId, { ...startOptions, store: next.store })) === "recovered") {
+          recovered.push(agentId);
         }
       } catch (error) {
-        logger().error(`Recovering the agent ${next.agentId} failed: ${inspect(error)}`);
+        logger().error(`Recovering the agent ${agentId} failed: ${inspect(error)}`);
       }
     }
   });

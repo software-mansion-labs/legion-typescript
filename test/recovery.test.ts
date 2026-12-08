@@ -11,6 +11,7 @@ import {
   resume,
   type StorePayload,
   start,
+  Vault,
 } from "../src/index.js";
 import {
   evalAndComplete,
@@ -423,6 +424,32 @@ describe("recoverInterrupted", () => {
     expect((await store.get(idle))?.conversationState?.executorState).not.toBeNull();
     expect((await store.get(child))?.status).toBe("running");
     expect((await store.get(outsideDriven))?.status).toBe("running");
+  });
+
+  test("each recovered agent starts with the options its saved row maps to", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const agentId = await interrupted(store, { rateLimitMetadata: { user: "ada" } });
+    let actingFor: unknown;
+    script = Object.assign(
+      async () => {
+        actingFor = Vault.get("currentUser");
+        return { object: returns("finished") };
+      },
+      { requests: [], told: [] },
+    ) as unknown as ScriptedModel;
+
+    const seen: unknown[] = [];
+    const recovered = await recoverInterrupted({
+      stores: [store],
+      scanLimit: 10,
+      startOptions: (stored) => {
+        seen.push(stored.agentId);
+        return { vault: { currentUser: stored.rateLimitMetadata?.user } };
+      },
+    });
+    expect(recovered).toEqual([agentId]);
+    expect(seen).toEqual([agentId]);
+    expect(actingFor).toBe("ada");
   });
 
   test("one recovery that fails is logged, and the others are still recovered", async () => {
