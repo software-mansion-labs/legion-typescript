@@ -515,14 +515,15 @@ describe("tools", () => {
     expect(Date.now() - started).toBeLessThan(850);
   });
 
-  test("undefined arguments stay undefined, so default parameters apply", async () => {
+  test("undefined arguments stay undefined, so default parameters apply, and null stays null", async () => {
     expect(await value("return EchoTool.add(1, 2, undefined)")).toBe(3);
     expect(await value("return EchoTool.describeArguments(1, undefined, 'x', null)")).toEqual([
       "number",
       "undefined",
       "string",
-      "undefined",
+      "object",
     ]);
+    expect(await value("return EchoTool.shape(null)")).toEqual({ received: null, tag: "ok" });
   });
 
   test("objects and arrays cross both ways unchanged", async () => {
@@ -598,6 +599,41 @@ describe("limits", () => {
     expect(await busy).toContain("timed out");
     clearInterval(interval);
     expect(ticks).toBeGreaterThan(50);
+  });
+
+  test("an evaluation keeps at most 32 tool calls in flight, and the rest wait their turn", async () => {
+    concurrency.running = 0;
+    concurrency.peak = 0;
+    expect(
+      await value(
+        "const calls = []; for (let i = 0; i < 100; i++) calls.push(EchoTool.slow(i, 5)); return (await Promise.all(calls)).length",
+      ),
+    ).toBe(100);
+    expect(concurrency.peak).toBe(32);
+  });
+
+  test("tool calls stop with the evaluation that made them", async () => {
+    let calls = 0;
+    const Counter: SandboxTool = { name: "Counter", functions: { tick: () => void calls++ } };
+    expect(
+      await failure("for (let i = 0; i < 100000; i++) Counter.tick(); while (true) {}", {
+        tools: [Counter],
+        timeout: 300,
+      }),
+    ).toContain("timed out");
+    const atTheEnd = calls;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls).toBe(atTheEnd);
+    expect(calls).toBeLessThanOrEqual(32);
+  });
+
+  test("a tool call's arguments are capped before the host reads them", async () => {
+    expect(await failure('return EchoTool.shape("x".repeat(10_000_001))')).toContain(
+      "more than the 10000000 one call may",
+    );
+    expect(await value('return (await EchoTool.shape("x".repeat(1_000))).received.length')).toBe(
+      1_000,
+    );
   });
 
   test("timeout kills an evaluation awaiting a tool call that never resolves", async () => {

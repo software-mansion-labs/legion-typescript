@@ -16,10 +16,34 @@ const { wasm, prelude, setup, code, maxMemory } = workerData;
 const PENDING = 0;
 const SOURCE_NAME = "<input>";
 
+// What one evaluation may have the host work on at once. Calls past it wait
+// here, in this thread's capped heap, rather than in the host's.
+const MAX_CALLS_IN_FLIGHT = 32;
+const MAX_REQUEST_LENGTH = 10_000_000;
+
 /** @type {Map<number, import("quickjs-wasi").Deferred>} */
 const pendingCalls = new Map();
+/** @type {{ id: number, request: string }[]} */
+const waitingCalls = [];
+let callsInFlight = 0;
+let lengthInFlight = 0;
+/** @type {Map<number, number>} */
+const requestLengths = new Map();
 let nextCallId = 0;
 let finished = false;
+
+// In order: a call that does not fit waits, and so do the ones after it.
+function sendWaitingCalls() {
+  while (!finished && waitingCalls.length > 0 && callsInFlight < MAX_CALLS_IN_FLIGHT) {
+    const next = /** @type {{ id: number, request: string }} */ (waitingCalls[0]);
+    if (callsInFlight > 0 && lengthInFlight + next.request.length > MAX_REQUEST_LENGTH) return;
+    waitingCalls.shift();
+    callsInFlight++;
+    lengthInFlight += next.request.length;
+    requestLengths.set(next.id, next.request.length);
+    port.postMessage({ type: "call", id: next.id, request: next.request });
+  }
+}
 
 /** @param {string} response */
 function finish(response) {
@@ -57,9 +81,16 @@ try {
   // on its own time, so the guest can have several calls in flight.
   const hostBridge = runtime.newFunction("host", (requestHandle) => {
     const deferred = runtime.newPromise();
+    const request = requestHandle.toString();
+    if (request.length > MAX_REQUEST_LENGTH) {
+      const error = `a tool call's arguments take ${request.length} characters as JSON, more than the ${MAX_REQUEST_LENGTH} one call may`;
+      deferred.resolve(runtime.newString(JSON.stringify({ ok: false, error })));
+      return deferred.handle;
+    }
     const id = nextCallId++;
     pendingCalls.set(id, deferred);
-    port.postMessage({ type: "call", id, request: requestHandle.toString() });
+    waitingCalls.push({ id, request });
+    sendWaitingCalls();
     return deferred.handle;
   });
 
@@ -126,6 +157,10 @@ try {
     const deferred = pendingCalls.get(reply.id);
     pendingCalls.delete(reply.id);
     if (!deferred || finished) return;
+    callsInFlight--;
+    lengthInFlight -= requestLengths.get(reply.id) ?? 0;
+    requestLengths.delete(reply.id);
+    sendWaitingCalls();
     try {
       deferred.resolve(runtime.newString(reply.response));
       drain();

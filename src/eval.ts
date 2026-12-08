@@ -1,6 +1,7 @@
 import type { Agent } from "./agent.js";
 import type { AgentConfig } from "./config.js";
 import { guardRefusal } from "./eval-guard.js";
+import { inEvaluationSlot } from "./evaluation-slots.js";
 import { sandboxTools } from "./help.js";
 import { byteLength, inspect, truncateContent } from "./messages.js";
 import type { EvalOutcome, Sandbox } from "./sandbox/sandbox.js";
@@ -70,30 +71,38 @@ export function runEval(run: EvalRun): Promise<EvalOutcome> {
     const stop = () => evaluation.abort(run.signal?.reason);
     run.signal?.addEventListener("abort", stop, { once: true });
 
-    let outcome: EvalOutcome;
+    let outcome: EvalOutcome | undefined;
     try {
-      outcome = await runInScope(
-        {
-          values: scope.values,
-          agent: scope.agent && { ...scope.agent, currentAction: run.action },
-          signal: evaluation.signal,
-        },
-        () =>
-          sandbox.execute({
-            code,
-            tools,
-            references: tools.flatMap((tool) => tool.references),
-            bindings: run.bindings,
-            timeout: config.sandboxTimeout,
-            maxMemory: config.sandboxMaxMemory,
-            signal: run.signal,
-          }),
+      outcome = await inEvaluationSlot(run.signal, config.sandboxTimeout, (timeout) =>
+        runInScope(
+          {
+            values: scope.values,
+            agent: scope.agent && { ...scope.agent, currentAction: run.action },
+            signal: evaluation.signal,
+          },
+          () =>
+            sandbox.execute({
+              code,
+              tools,
+              references: tools.flatMap((tool) => tool.references),
+              bindings: run.bindings,
+              timeout,
+              maxMemory: config.sandboxMaxMemory,
+              signal: run.signal,
+            }),
+        ),
       );
     } finally {
       run.signal?.removeEventListener("abort", stop);
       evaluation.abort(new Error("the evaluation is over"));
     }
 
+    if (!outcome) {
+      return {
+        ok: false,
+        error: `evaluation timed out after ${config.sandboxTimeout} ms waiting for the host, which runs as many evaluations as it may; it did not run, so try again`,
+      };
+    }
     if (!outcome.ok) return outcome;
 
     // "iteration" drops the variables after every execution, so their size never matters.

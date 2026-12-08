@@ -149,6 +149,8 @@ function evaluate(request: EvalRequest, wasm: WebAssembly.Module): Promise<EvalO
           );
         }
       } else if (message.type === "call") {
+        // Calls the guest made before it was stopped may still arrive.
+        if (settled) return;
         void callTool(message.request, tools, references).then((response) => {
           if (!settled) worker.postMessage({ id: message.id, response });
         });
@@ -182,6 +184,8 @@ interface ToolCall {
   tool: string;
   function: string;
   arguments: unknown[];
+  /** Where the guest passed undefined, which JSON turned into null. */
+  missing: number[];
 }
 
 // The guest is not trusted to name what it calls: the tool and the function
@@ -209,10 +213,12 @@ async function callTool(
         : undefined;
     if (typeof hostFunction !== "function") throw new Error("no such tool function");
 
-    // JSON has no undefined: a guest's `f(1, undefined)` arrives as null, and
-    // null would defeat a default parameter.
+    if (!Array.isArray(call.arguments) || !Array.isArray(call.missing)) {
+      throw new Error("malformed call");
+    }
+    const missing = new Set(call.missing);
     const value = await hostFunction(
-      ...call.arguments.map((argument) => (argument === null ? undefined : argument)),
+      ...call.arguments.map((argument, index) => (missing.has(index) ? undefined : argument)),
     );
     return `{"ok":true,"value":${JSON.stringify(value, wireReplacer) ?? "null"}}`;
   } catch (error) {

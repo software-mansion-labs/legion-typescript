@@ -74,6 +74,13 @@ export interface Configuration extends Partial<AgentConfig> {
   rateLimit?: { limiter?: RateLimiter; defaultPolicy?: Policy };
   /** Where warnings go. Default `console`. */
   logger?: Logger;
+  /**
+   * Evaluations the process runs at once. Others wait for a slot, and the
+   * wait counts against their `sandboxTimeout`. Each one can hold
+   * `sandboxMaxMemory` in its guest and twice that in its worker, so lower
+   * this where memory is tight. Default: the CPUs, `os.availableParallelism()`.
+   */
+  maxConcurrentEvaluations?: number;
 }
 
 export const DEFAULT_MODEL = "openai:gpt-5.6-luna";
@@ -105,6 +112,9 @@ let configuration: Configuration = {};
  * Agents read it when they start.
  */
 export function configure(next: Configuration): void {
+  if (next.maxConcurrentEvaluations !== undefined) {
+    checkLimit("maxConcurrentEvaluations", next.maxConcurrentEvaluations, 1);
+  }
   configuration = { ...next };
 }
 

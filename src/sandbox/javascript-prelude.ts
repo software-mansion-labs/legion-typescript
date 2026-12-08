@@ -75,9 +75,16 @@ export const JAVASCRIPT_PRELUDE = String.raw`
     return "thrown value of type " + typeof raised;
   }
 
+  // JSON turns an undefined argument into null, so the request also lists
+  // where they were, for the host to pass undefined there.
   function bridge(toolName, functionName) {
     return async function () {
-      var request = stringify({ tool: toolName, function: functionName, arguments: arrayFrom(arguments) }, wireReplacer);
+      var values = arrayFrom(arguments);
+      var missing = [];
+      for (var index = 0; index < values.length; index++) {
+        if (values[index] === undefined) missing[missing.length] = index;
+      }
+      var request = stringify({ tool: toolName, function: functionName, arguments: values, missing: missing }, wireReplacer);
       var response = parse(await host(request));
       if (response.ok) return response.value;
       throw new NativeError(response.error);

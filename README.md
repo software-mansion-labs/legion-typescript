@@ -173,6 +173,8 @@ await execute(ResearchAgent, "What changed in Node 22?", { sandboxTimeout: 120_0
 
 An agent definition also takes `systemPrompt`, `outputSchema` and `actionTypes`.
 
+`configure` also takes what belongs to the whole application: the default `store`, `trackUsage`, the `rateLimit` limiter and default policy, a `logger`, and `maxConcurrentEvaluations`, how many evaluations the process runs at once (default: one per CPU). An evaluation can hold `sandboxMaxMemory` in its guest and twice that in its worker thread, so lower it, or `sandboxMaxMemory`, to fit the memory the process has.
+
 ## Development
 
 ```sh
