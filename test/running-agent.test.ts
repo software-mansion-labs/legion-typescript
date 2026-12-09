@@ -700,6 +700,25 @@ describe("persistence", () => {
     await expect(attempt).rejects.toMatchObject({ stored: "NoToolAgent" });
     expect(lookup(agentId)).toBeUndefined();
   });
+
+  test("a call that reaches an agent while its start fails never runs on that conversation", async () => {
+    const store = new RecordingStore();
+    const agentId = uniqueId();
+    await execute(NoToolAgent, "hello", { store, agentId, model: scriptedModel([returns("hi")]) });
+    const before = await store.get(agentId);
+
+    const model = scriptedModel([returns("math answered"), returns("math answered")]);
+    const outcomes = await Promise.allSettled([
+      execute(MathAgent, "first", { store, agentId, model }),
+      execute(MathAgent, "second", { store, agentId, model }),
+    ]);
+    expect(outcomes.map((outcome) => outcome.status)).toEqual(["rejected", "rejected"]);
+    expect((outcomes[0] as PromiseRejectedResult).reason).toBeInstanceOf(AgentMismatchError);
+    expect((outcomes[1] as PromiseRejectedResult).reason).toBeInstanceOf(AgentStoppedError);
+    expect(model.requests).toHaveLength(0);
+    expect(await store.get(agentId)).toEqual(before);
+    expect(lookup(agentId)).toBeUndefined();
+  });
 });
 
 describe("binding scope", () => {

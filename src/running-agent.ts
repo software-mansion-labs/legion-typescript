@@ -302,7 +302,14 @@ export class RunningAgent<Output = unknown> {
 
     let interrupted: ExecutorState | null | undefined;
     try {
-      interrupted = await running.#enqueue(() => running.#initialize(mode));
+      // Closed before the queue moves on, so a call that a concurrent start
+      // queued here never runs on a conversation this start refused.
+      interrupted = await running.#enqueue(() =>
+        running.#initialize(mode).catch((error: unknown) => {
+          running.#closed = true;
+          throw error;
+        }),
+      );
     } catch (error) {
       running.#finalize();
       throw error;
