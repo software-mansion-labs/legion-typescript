@@ -169,11 +169,42 @@ describe("definition", () => {
   });
 
   test("a name cannot take over a built-in global the code relies on", () => {
-    for (const name of ["Map", "JSON", "Promise", "console"]) {
+    for (const name of [
+      "Map",
+      "JSON",
+      "Promise",
+      "console",
+      "toString",
+      "constructor",
+      "__proto__",
+    ]) {
       expect(() => defineTool({ name, functions: {} }), name).toThrow(
         `${name} is a built-in global of JavaScript`,
       );
     }
+  });
+
+  test("no global of the guest, own or inherited, is free to take", async () => {
+    const outcome = await javascriptSandbox.execute({
+      code: "const names = []; for (let object = globalThis; object; object = Object.getPrototypeOf(object)) names.push(...Object.getOwnPropertyNames(object)); return names",
+      tools: [],
+      references: [],
+      bindings: undefined,
+      timeout: 5_000,
+      maxMemory: 32_000_000,
+    });
+    expect(outcome.ok).toBe(true);
+    const names = (outcome as { value: string[] }).value;
+    const free = names.filter((name) => {
+      try {
+        defineTool({ name, functions: {} });
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    expect(names.length).toBeGreaterThan(50);
+    expect(free).toEqual([]);
   });
 
   test("every function must be a function", () => {

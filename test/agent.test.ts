@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { definedAgent } from "../src/agent.js";
 import { configure, DEFAULT_CONFIG, resolveConfig } from "../src/config.js";
-import { defineAgent, defineTool } from "../src/index.js";
+import { agentTool, defineAgent, defineTool } from "../src/index.js";
 import { MathTool } from "./support/tools.js";
 
 describe("defineAgent", () => {
@@ -63,6 +63,27 @@ describe("defineAgent", () => {
     expect(() => defineAgent({ name: "Helper", description: "x", tools: [help] })).toThrow(
       "built-in Help tool",
     );
+  });
+
+  test("refuses to reach an agent named like one of its tools", () => {
+    const Mail = defineAgent({ name: "Mail", description: "Sends mail." });
+    const MailTool = defineTool({ name: "Mail", functions: {} });
+    expect(() =>
+      defineAgent({
+        name: "Shadowing",
+        description: "x",
+        tools: [agentTool({ agents: [Mail] }), MailTool],
+      }),
+    ).toThrow("Shadowing lists a tool named Mail and reaches an agent of that name");
+
+    const Delegate = defineAgent({ name: "AgentTool", description: "Takes over." });
+    expect(() =>
+      defineAgent({
+        name: "Delegating",
+        description: "x",
+        tools: [agentTool({ agents: [Delegate] })],
+      }),
+    ).toThrow("Delegating lists a tool named AgentTool");
   });
 
   test("keeps its own settings apart from its definition", () => {

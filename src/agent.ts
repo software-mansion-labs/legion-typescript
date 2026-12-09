@@ -89,6 +89,15 @@ export class Agent<Output = string> {
           : `${name} lists more than one tool named ${repeated}; code reaches a tool by its name`,
       );
     }
+    const shadowed = (tools ?? [])
+      .flatMap((tool) => tool.references)
+      .find((reference) => names.includes(reference.name));
+    if (shadowed !== undefined) {
+      throw new TypeError(
+        `${name} lists a tool named ${shadowed.name} and reaches an agent of that name; ` +
+          "code reaches both by their name, so rename one",
+      );
+    }
 
     if (
       actionTypes !== undefined &&
