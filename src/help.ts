@@ -22,7 +22,7 @@ Help - lists the tools available to this agent and describes one of them in full
     help(tool?: unknown): string {
       const scope = currentScope().agent;
       if (!scope) throw new Error("Help.help runs only inside an agent");
-      if (tool === undefined) return toolIndex(scope.agent, scope.excludedTools);
+      if (tool === undefined || tool === null) return toolIndex(scope.agent, scope.excludedTools);
       return toolHelp(scope.agent, scope.sandbox, referenceName(tool), scope.excludedTools);
     },
   },

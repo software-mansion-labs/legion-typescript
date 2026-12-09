@@ -66,7 +66,7 @@ export function agentTool(options: AgentToolOptions): Tool {
         }
       },
 
-      async parallel(tasks: unknown, timeout?: number): Promise<ParallelResult> {
+      async parallel(tasks: unknown, timeout?: number | null): Promise<ParallelResult> {
         if (
           !Array.isArray(tasks) ||
           !tasks.every((pair) => Array.isArray(pair) && pair.length === 2)
@@ -85,7 +85,10 @@ export function agentTool(options: AgentToolOptions): Tool {
         }
         const release = reserve(scope, pairs.length);
         try {
-          return await parallel(pairs, { signal: currentScope().signal, timeout });
+          return await parallel(pairs, {
+            signal: currentScope().signal,
+            timeout: timeout ?? undefined,
+          });
         } finally {
           release();
         }
@@ -118,7 +121,7 @@ export function agentTool(options: AgentToolOptions): Tool {
           throw signal.reason;
         }
         scope.runningAgent.adopt(child);
-        if (task !== undefined) child.cast(task);
+        if (task !== undefined && task !== null) child.cast(task);
         return { status: "ok", id: child.id };
       },
 

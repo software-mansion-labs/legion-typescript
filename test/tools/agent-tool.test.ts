@@ -216,6 +216,12 @@ describe("parallel", () => {
     expect(resultValue(text)).toEqual({ status: "ok", result: ["turn 1", "turn 1"] });
   });
 
+  test("a null timeout is no timeout", async () => {
+    const agent = await owner();
+    const text = textOf(await agent.eval('return AgentTool.parallel([[ChildAgent, "a"]], null)'));
+    expect(resultValue(text)).toEqual({ status: "ok", result: ["turn 1"] });
+  });
+
   test("refuses more tasks than maxSubAgents, before starting any", async () => {
     const store = new RecordingStore();
     const agent = await owner(OwnerAgent, { maxSubAgents: 2, store, agentId: uniqueId() });
@@ -263,6 +269,13 @@ describe("long-lived sub-agents", () => {
       `),
     );
     expect(text).toContain("turn 3");
+  });
+
+  test("start with a null task casts nothing", async () => {
+    const agent = await owner();
+    await agent.eval("writer = (await AgentTool.start(ChildAgent, null)).id");
+    await sleep(50);
+    expect(agent.children[0]?.messages.filter((entry) => entry.type === "user")).toEqual([]);
   });
 
   test("a start past maxSubAgents is refused, and stop frees a slot", async () => {
