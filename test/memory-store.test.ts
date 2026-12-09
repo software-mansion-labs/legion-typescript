@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { MemoryRateLimiter, MemoryStore, start } from "../src/index.js";
 import { NoToolAgent } from "./support/tools.js";
 
@@ -16,12 +16,42 @@ describe("MemoryStore", () => {
     live.kill();
   });
 
-  test("bounds the agents a MemoryRateLimiter keeps on it", async () => {
+  test("keeps what a MemoryRateLimiter still counts past maxConversations, and drops it once no window holds it", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const store = new MemoryStore({ maxConversations: 2 });
+      const limiter = new MemoryRateLimiter({ store });
+      const rules = [{ identity: { ip: "1" }, policy: { windowMs: 60_000, maxAgents: 3 } }];
+      for (const agentId of ["a", "b", "c"]) await limiter.enforce(agentId, rules);
+      await store.save({ agentId: "unlimited" });
+      expect((await store.list(10)).map((row) => row.agentId).sort()).toEqual([
+        "a",
+        "b",
+        "c",
+        "unlimited",
+      ]);
+      await expect(limiter.enforce("d", rules)).rejects.toThrow("maxAgents");
+
+      vi.advanceTimersByTime(60_001);
+      await store.save({ agentId: "later" });
+      expect((await store.list(10)).map((row) => row.agentId).sort()).toEqual(["c", "later"]);
+      await limiter.enforce("d", rules);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("starting other conversations does not reset a limit", async () => {
     const store = new MemoryStore({ maxConversations: 2 });
     const limiter = new MemoryRateLimiter({ store });
-    const rules = [{ identity: { ip: "1" }, policy: { windowMs: 60_000, maxAgents: 100 } }];
-    for (const agentId of ["a", "b", "c", "d", "e"]) await limiter.enforce(agentId, rules);
+    const rules = [{ identity: { user: "mallory" }, policy: { windowMs: 3_600_000, maxEvals: 3 } }];
+    for (let index = 0; index < 3; index++) await limiter.enforce("spent", rules, { evals: 1 });
+    await expect(limiter.enforce("spent", rules, { evals: 1 })).rejects.toThrow("maxEvals");
+
+    for (let index = 0; index < 10; index++) await store.save({ agentId: `other-${index}` });
+    expect(await store.get("spent")).toBeDefined();
     expect(await store.list(10)).toHaveLength(2);
+    await expect(limiter.enforce("fresh", rules, { evals: 1 })).rejects.toThrow("maxEvals");
   });
 
   test("refuses a maxConversations below one", () => {

@@ -14,6 +14,10 @@ import type { PersistenceFrequency, Store, StorePayload } from "./store.js";
 
 interface Row extends StorePayload {
   updatedAt: number;
+  /** The longest window of the rate-limit rules enforced on the row. */
+  countedFor?: number;
+  /** When a rate limit last counted the row in. */
+  countedAt?: number;
 }
 
 interface Table {
@@ -29,8 +33,12 @@ const tables = new WeakMap<MemoryStore, Table>();
  * a restart.
  *
  * It keeps `maxConversations` (default 10 000): past that, saving one drops
- * the conversation saved longest ago whose agent is not running, along with
- * what `MemoryRateLimiter` counted for it.
+ * the conversation saved longest ago whose agent is not running and that no
+ * `MemoryRateLimiter` rule still counts. A conversation stays counted for
+ * the longest window of the rules enforced on it, from its last write, so
+ * starting conversations does not reset a limit. The store can hold more
+ * than `maxConversations` only by such conversations, which the limits
+ * themselves bound.
  */
 export class MemoryStore implements Store {
   readonly persistenceFrequency: PersistenceFrequency;
@@ -78,23 +86,30 @@ function rows(store: MemoryStore): Map<string, Row> {
   return (tables.get(store) as Table).rows;
 }
 
-// Rows are kept in the order they were last written, so the first one not
-// running is the one saved longest ago.
+// Rows are kept in the order they were last written, so the first ones
+// dropped are those saved longest ago.
 function put(store: MemoryStore, row: Row): void {
   const table = tables.get(store) as Table;
   table.rows.delete(row.agentId as string);
   table.rows.set(row.agentId as string, row);
-  if (table.rows.size <= table.maxConversations) return;
-  for (const [agentId] of table.rows) {
-    if (agentId !== row.agentId && !isRunning(agentId)) {
+  const now = Date.now();
+  for (const [agentId, candidate] of table.rows) {
+    if (table.rows.size <= table.maxConversations) return;
+    if (agentId !== row.agentId && !isRunning(agentId) && !counted(candidate, now)) {
       table.rows.delete(agentId);
-      return;
     }
   }
 }
 
+// Every entry a limit sums was written at the row's last save or at its last
+// enforcement, so past the longest window from both, no limit counts it.
+function counted(row: Row, now: number): boolean {
+  if (row.countedFor === undefined) return false;
+  return Math.max(row.updatedAt, row.countedAt ?? 0) + row.countedFor >= now;
+}
+
 function payload(row: Row): StorePayload {
-  const { updatedAt: _updatedAt, ...kept } = row;
+  const { updatedAt: _updatedAt, countedFor: _countedFor, countedAt: _countedAt, ...kept } = row;
   return structuredClone(kept);
 }
 
@@ -130,6 +145,13 @@ export class MemoryRateLimiter implements RateLimiter {
       rateLimitMetadata: Object.assign({}, ...rules.map((rule) => rule.identity)),
       updatedAt: previous?.updatedAt ?? now,
     };
+    if (rules.length > 0) {
+      row.countedFor = Math.max(
+        previous?.countedFor ?? 0,
+        ...rules.map((rule) => rule.policy.windowMs),
+      );
+      row.countedAt = now;
+    }
     if (rules.some((rule) => rule.policy.maxRunningAgents !== undefined)) row.status = "running";
     put(this.#store, row);
 
