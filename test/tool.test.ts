@@ -124,6 +124,29 @@ describe("source maps", () => {
       rmSync(outside, { recursive: true });
     }
   });
+
+  test("a nameless package.json inside the package, as a dual build's, does not end it", () => {
+    const root = mkdtempSync(join(tmpdir(), "evoca-dual-"));
+    try {
+      writeFileSync(join(root, "package.json"), JSON.stringify({ name: "dual" }));
+      mkdirSync(join(root, "src"));
+      mkdirSync(join(root, "dist", "esm"), { recursive: true });
+      writeFileSync(join(root, "dist", "esm", "package.json"), JSON.stringify({ type: "module" }));
+      writeFileSync(join(root, "src", "tool.ts"), "// the original\nexport const Tool = 1;");
+      const compiled = join(root, "dist", "esm", "tool.js");
+      writeFileSync(compiled, "export const Tool = 1;\n//# sourceMappingURL=tool.js.map");
+      writeFileSync(
+        `${compiled}.map`,
+        JSON.stringify({ version: 3, sources: ["../../src/tool.ts"], mappings: "AAAA" }),
+      );
+      const add = (first: number, second: number) => first + second;
+      const source = toolSource("Tool", { add }, { file: compiled, line: 1, column: 1 });
+      expect(source).toMatchObject({ language: "ts" });
+      expect(source.text).toContain("// the original");
+    } finally {
+      rmSync(root, { recursive: true });
+    }
+  });
 });
 
 describe("summary", () => {

@@ -150,10 +150,27 @@ function originalSource(site: CallSite, fileText: string): ToolSource | undefine
 
 const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
 
+// The nearest directory with a package.json that names a package: a
+// nameless one, as `{"type":"module"}` in a dual build's dist/esm, only
+// marks a directory inside one. The nearest package.json stands when none
+// names a package.
 function packageRoot(file: string): string | undefined {
+  let nearest: string | undefined;
   for (let directory = dirname(file); ; directory = dirname(directory)) {
-    if (existsSync(join(directory, "package.json"))) return directory;
-    if (dirname(directory) === directory) return undefined;
+    const manifest = join(directory, "package.json");
+    if (existsSync(manifest)) {
+      nearest ??= directory;
+      if (namesPackage(manifest)) return directory;
+    }
+    if (dirname(directory) === directory) return nearest;
+  }
+}
+
+function namesPackage(manifest: string): boolean {
+  try {
+    return typeof (JSON.parse(readText(manifest) ?? "") as { name?: unknown }).name === "string";
+  } catch {
+    return false;
   }
 }
 
