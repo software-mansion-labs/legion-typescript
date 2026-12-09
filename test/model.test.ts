@@ -1,9 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { createOpenAI } from "@ai-sdk/openai";
 import { MockLanguageModelV4 } from "ai/test";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 import {
   defineAgent,
   execute,
@@ -218,25 +216,14 @@ describe("provider:model strings", () => {
     expect(asked).toEqual(["small-1:preview"]);
   });
 
-  test("a provider installed where the application runs resolves, as in a pnpm workspace", async () => {
-    const app = mkdtempSync(join(tmpdir(), "evoca-app-"));
-    const provider = join(app, "node_modules", "@ai-sdk", "workspaceonly");
-    mkdirSync(provider, { recursive: true });
-    writeFileSync(
-      join(provider, "package.json"),
-      JSON.stringify({ name: "@ai-sdk/workspaceonly", type: "module", exports: "./index.js" }),
-    );
-    writeFileSync(
-      join(provider, "index.js"),
-      "export const workspaceonly = (id) => { globalThis.workspaceonlyAsked = id; return {}; };",
-    );
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
-    try {
-      await checkModel("workspaceonly:small");
-      expect((globalThis as { workspaceonlyAsked?: string }).workspaceonlyAsked).toBe("small");
-    } finally {
-      cwd.mockRestore();
-      rmSync(app, { recursive: true });
+  test("the optional peers resolve from Evoca: Anthropic and Google", async () => {
+    await expect(checkModel("anthropic:claude-x")).resolves.toBeUndefined();
+    await expect(checkModel("google:gemini-x")).resolves.toBeUndefined();
+
+    const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    for (const name of ["@ai-sdk/anthropic", "@ai-sdk/google"]) {
+      expect(manifest.peerDependencies[name]).toBe("^4.0.0");
+      expect(manifest.peerDependenciesMeta[name]).toEqual({ optional: true });
     }
   });
 

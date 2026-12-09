@@ -1,6 +1,3 @@
-import { createRequire } from "node:module";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import type { JSONSchema7, LanguageModel, ModelMessage } from "ai";
 import type { JsonSchema } from "./agent.js";
 import type { ContentPart, Message } from "./messages.js";
@@ -35,8 +32,10 @@ const providers = new Map<string, Provider>();
 
 /**
  * Makes `name:model` strings resolve to `provider(model)`. Providers that
- * ship as `@ai-sdk/<name>` need no registration - the package is loaded on
- * first use.
+ * ship as `@ai-sdk/<name>` need no registration where Evoca can import the
+ * package, loaded on first use: `@ai-sdk/openai` comes with Evoca, and
+ * `@ai-sdk/anthropic` and `@ai-sdk/google` are its optional peers. Where
+ * Evoca cannot import another, as under pnpm with `hoist=false`, register it.
  */
 export function registerProvider(name: string, provider: Provider): void {
   providers.set(name, provider);
@@ -126,25 +125,18 @@ async function languageModelFor(reference: string): Promise<Exclude<LanguageMode
 
 // Every AI SDK provider package exports its default instance under the
 // provider's name: `openai` from `@ai-sdk/openai`, `anthropic` from
-// `@ai-sdk/anthropic`. One the application installed may be out of Evoca's
-// own reach, as in a pnpm workspace, so it is also looked up from where the
-// application runs.
+// `@ai-sdk/anthropic`.
 async function importProvider(name: string): Promise<Provider> {
   // Spelled out so a bundler includes the provider of the default model.
   if (name === "openai") return (await import("@ai-sdk/openai")).openai;
 
+  // Not spelled out, so a bundler leaves out providers the application did
+  // not install. The optional peers resolve from here under any package
+  // manager, since it links a peer the application installed to Evoca.
   const packageName = `@ai-sdk/${name}`;
   let exported: Record<string, unknown>;
   try {
-    exported = (await import(packageName).catch(async (notHere: unknown) => {
-      let path: string;
-      try {
-        path = createRequire(join(process.cwd(), "package.json")).resolve(packageName);
-      } catch {
-        throw notHere;
-      }
-      return import(pathToFileURL(path).href);
-    })) as Record<string, unknown>;
+    exported = (await import(packageName)) as Record<string, unknown>;
   } catch (cause) {
     throw new Error(
       `the model provider "${name}" is not available: install ${packageName}, ` +

@@ -58,14 +58,24 @@
     "quickjs-wasi": "^3.6.4"
   },
   "peerDependencies": {
+    "@ai-sdk/anthropic": "^4.0.0",
+    "@ai-sdk/google": "^4.0.0",
     "@modelcontextprotocol/sdk": "^1.32.0"
   },
   "peerDependenciesMeta": {
+    "@ai-sdk/anthropic": {
+      "optional": true
+    },
+    "@ai-sdk/google": {
+      "optional": true
+    },
     "@modelcontextprotocol/sdk": {
       "optional": true
     }
   },
   "devDependencies": {
+    "@ai-sdk/anthropic": "^4.0.118",
+    "@ai-sdk/google": "^4.0.136",
     "@biomejs/biome": "^2.6.6",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^22.20.5",

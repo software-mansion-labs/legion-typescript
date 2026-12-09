@@ -154,7 +154,7 @@ const ResearchAgent = defineAgent({
 await execute(ResearchAgent, "What changed in Node 22?", { sandboxTimeout: 120_000 });
 ```
 
-`model` is a `provider:model` string, resolved through the [AI SDK](https://ai-sdk.dev) provider package of that name: `@ai-sdk/openai` comes with Evoca, and `anthropic:...` or `google:...` work once `@ai-sdk/anthropic` or `@ai-sdk/google` is installed, next to Evoca or in the application. `registerProvider(name, provider)` names any other. It can also be an AI SDK model object, for [local models](https://ai-sdk.dev/providers/openai-compatible-providers) and custom settings, or a function that answers the request itself, which is how tests script an agent.
+`model` is a `provider:model` string, resolved through the [AI SDK](https://ai-sdk.dev) provider package of that name: `@ai-sdk/openai` comes with Evoca, and `anthropic:...` or `google:...` work once the application installs `@ai-sdk/anthropic` or `@ai-sdk/google`, Evoca's optional peers. Another `@ai-sdk/<name>` package works where Evoca can import it. Where it can't, as under pnpm with `hoist=false`, and for a provider of another name, register it with `registerProvider(name, provider)`. It can also be an AI SDK model object, for [local models](https://ai-sdk.dev/providers/openai-compatible-providers) and custom settings, or a function that answers the request itself, which is how tests script an agent.
 
 | Setting | Default | |
 | --- | --- | --- |

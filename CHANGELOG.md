@@ -10,6 +10,7 @@ The first release: a TypeScript port of [Legion](https://github.com/software-man
   - The model reads a tool's own source file, so there is no schema to keep in sync
   - `outputSchema` for structured results, `image()`, `imageUrl()` and `file()` for multipart messages
   - Any [AI SDK](https://ai-sdk.dev) model: a `provider:model` string, a model object, or a function
+  - `@ai-sdk/anthropic` and `@ai-sdk/google` are optional peers, so `anthropic:` and `google:` strings resolve under pnpm too, wherever the application starts
 - **Sandbox** - code runs in QuickJS compiled to WebAssembly, each evaluation in a fresh VM on its own worker thread, with time and memory limits; tools are the only way out
   - `maxConcurrentEvaluations` caps the evaluations a process runs at once (default: one per CPU)
   - `maxEvaluationsPerPrincipal` caps the ones an MCP caller runs at once (default: half of them, at least 1); calls without a principal have no cap of their own

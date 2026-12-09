@@ -88,7 +88,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # prepack builds dist/ first, as it does for a publish.
       - run: pnpm pack --pack-destination "$RUNNER_TEMP"
-      - name: Install the packed tarball in a clean project and run it, without and with its optional peer
+      - name: Install the packed tarball in a clean project and run it, without and with its optional peers
         run: |
           project="$RUNNER_TEMP/consumer"
           mkdir -p "$project"
@@ -97,5 +97,5 @@ jobs:
           npm init -y > /dev/null
           npm install --no-audit --no-fund "$RUNNER_TEMP"/swmansion-evoca-*.tgz
           node check-package.mjs
-          npm install --no-audit --no-fund @modelcontextprotocol/sdk
+          npm install --no-audit --no-fund @modelcontextprotocol/sdk @ai-sdk/anthropic @ai-sdk/google
           node check-package.mjs --peers
