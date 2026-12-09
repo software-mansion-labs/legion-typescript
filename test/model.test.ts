@@ -177,7 +177,7 @@ describe("configuration errors", () => {
     }
   });
 
-  test("a key or a model the provider refuses fails the call, and the agent lives on", async () => {
+  test("a key or a model the provider refuses is a failed request, asked again like any other", async () => {
     let requests = 0;
     const refusing = new MockLanguageModelV4({
       doGenerate: async () => {
@@ -188,15 +188,44 @@ describe("configuration errors", () => {
         });
       },
     });
-    const Refused = defineAgent({ name: "Refused", description: "x", model: refusing });
+    const Refused = defineAgent({
+      name: "Refused",
+      description: "x",
+      model: refusing,
+      maxRetries: 2,
+    });
     const agent = await start(Refused);
     try {
-      await expect(agent.call("hi")).rejects.toThrow("Incorrect API key provided");
-      expect(requests).toBe(1);
+      expect(await agent.call("hi")).toEqual({ status: "cancel", reason: "reached_max_retries" });
+      expect(requests).toBe(3);
       expect(lookup(agent.id)).toBe(agent);
     } finally {
       await agent.stop();
     }
+  });
+
+  test("a missing provider setting, or a provider built for another AI SDK, fails the call", async () => {
+    let requests = 0;
+    const unset = new MockLanguageModelV4({
+      doGenerate: async () => {
+        requests++;
+        throw Object.assign(new Error("Azure OpenAI resource name setting is missing"), {
+          name: "AI_LoadSettingError",
+        });
+      },
+    });
+    const Unset = defineAgent({ name: "Unset", description: "x", model: unset, maxRetries: 3 });
+    await expect(execute(Unset, "hi")).rejects.toThrow("resource name setting is missing");
+    expect(requests).toBe(1);
+
+    const legacy = { specificationVersion: "v1", provider: "legacy", modelId: "old" };
+    const Legacy = defineAgent({
+      name: "Legacy",
+      description: "x",
+      model: legacy as unknown as MockLanguageModelV4,
+      maxRetries: 3,
+    });
+    await expect(execute(Legacy, "hi")).rejects.toThrow("Unsupported model version v1");
   });
 });
 

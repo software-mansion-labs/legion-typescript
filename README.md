@@ -81,7 +81,7 @@ const hoodie = orders.find((order) => order.items.some((item) => /hoodie/i.test(
 return hoodie ? await OrdersTool.track(hoodie.id) : "no hoodie in recent orders";
 ```
 
-A turn ends in `{ status: "ok", result }`, or in `{ status: "cancel", reason }` when a limit stopped it - too many iterations, too many failures in a row, or a rate limit.
+A turn ends in `{ status: "ok", result }`, or in `{ status: "cancel", reason }` when a limit stopped it - too many iterations, too many failures in a row, or a rate limit. A failed model request is one of those failures, a key the provider refuses included. A setup that no request can work with rejects the call with its error instead: a `provider:model` string Evoca can't resolve fails the start, and a missing API key or provider setting, or a provider package built for another AI SDK version, fails the call.
 
 ### Over MCP
 

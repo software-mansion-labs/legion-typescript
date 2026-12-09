@@ -84,25 +84,23 @@ export async function checkModel(model: ModelReference): Promise<void> {
   if (typeof model === "string") await languageModelFor(model);
 }
 
-// Statuses a provider answers when the application's setup is wrong: a key
-// it refuses, or a model it does not have.
-const SETUP_STATUSES = new Set([401, 403, 404]);
+const SETUP_ERRORS = new Set([
+  "AI_LoadAPIKeyError",
+  "AI_LoadSettingError",
+  "AI_NoSuchModelError",
+  "AI_UnsupportedModelVersionError",
+]);
 
 /**
- * Whether a model request failed on the application's setup - no API key, a
- * key the provider refuses, a model it does not have - which asking again
- * cannot fix.
+ * Whether a model request failed on the application's setup before it was
+ * sent - no API key or a required setting, a model the provider package
+ * does not have, a provider package built for another AI SDK - which asking
+ * again cannot fix. What the provider answers, a refused key included, is
+ * a failed request like any other.
  */
 export function isConfigurationError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
-  const { name, statusCode, lastError } = error as {
-    name?: unknown;
-    statusCode?: unknown;
-    lastError?: unknown;
-  };
-  if (name === "AI_RetryError") return isConfigurationError(lastError);
-  if (name === "AI_LoadAPIKeyError" || name === "AI_NoSuchModelError") return true;
-  return name === "AI_APICallError" && SETUP_STATUSES.has(statusCode as number);
+  return SETUP_ERRORS.has((error as { name?: unknown }).name as string);
 }
 
 async function languageModelFor(reference: string): Promise<Exclude<LanguageModel, string>> {
