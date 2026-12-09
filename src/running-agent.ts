@@ -9,7 +9,12 @@ import {
   warnUnknownKeys,
 } from "./config.js";
 import { formatResult, runEval } from "./eval.js";
-import { type ExecutorResult, runExecutor, type TurnOutcome } from "./executor.js";
+import {
+  type ExecutorResult,
+  runExecutor,
+  type TurnOutcome,
+  type TurnProgress,
+} from "./executor.js";
 import {
   byteLength,
   inspect,
@@ -95,7 +100,10 @@ export interface StartOptions extends Partial<AgentConfig> {
 }
 
 export interface CallOptions {
-  /** Aborting gives up on the call: one still queued never runs, one under way is stopped. */
+  /**
+   * Aborting gives up on the call: one still queued never runs, one under
+   * way is stopped and closed, as `kill` closes a turn.
+   */
   signal?: AbortSignal;
   /** Milliseconds to wait before giving up the same way. */
   timeout?: number;
@@ -162,6 +170,15 @@ export class RateLimitedError extends Error {
 export type StartMode = "normal" | "resume" | "recover";
 
 const START_ONLY_OPTIONS = ["store", "agentId", "rateLimit", "vault", "signal", "evalHistory"];
+
+const REQUEST_CANCELLED =
+  "This request was cancelled before it finished. Do not continue it unless you are asked again.";
+const CODE_CANCELLED =
+  "The code above was stopped before it finished, because the request was cancelled. What it " +
+  "already did stands; its variables were discarded and do not exist. Do not run it again " +
+  "unless you are asked.";
+const REQUEST_INTERRUPTED =
+  "This request was interrupted before it finished. Do not continue it unless you are asked again.";
 
 /**
  * Whether a stored conversation stopped mid-turn: behind a checkpoint, or on
@@ -390,8 +407,9 @@ export class RunningAgent<Output = unknown> {
 
   /**
    * Stops the agent at once, abandoning the turn it is in. The abandoned
-   * turn is saved as over, its usage included, and `stopped` resolves once
-   * that save is done.
+   * turn is closed for good: the steps it finished stay in the conversation,
+   * followed by a note telling the model the request was cancelled, and it
+   * is saved with its usage. `stopped` resolves once that save is done.
    */
   kill(reason?: unknown): void {
     if (this.#lifetime.signal.aborted) return;
@@ -507,10 +525,14 @@ export class RunningAgent<Output = unknown> {
     const state = stored?.conversationState;
     const interrupted = state?.executorState ?? null;
     // Only a turn whose process died under it is finished: one its caller
-    // gave up on, or that was killed, was saved idle, and one a live process
+    // gave up on, or that was killed, was closed, and one a live process
     // runs holds the claim.
     const continuing = mode !== "normal" && stored?.status === "running" && unfinishedTurn(state);
+    const leftBehind = stored?.status === "running" && !continuing;
     this.#messages = [message("system", prompt), ...(state?.messages ?? [])];
+    if (leftBehind && unfinishedTurn(state)) {
+      this.#messages = [...this.#messages, message("error", REQUEST_INTERRUPTED)];
+    }
     this.#baseBindings = state?.baseBindings;
     this.#bindings = state?.bindings;
     // A start that does not finish a checkpoint's turn abandons it, so it
@@ -535,7 +557,7 @@ export class RunningAgent<Output = unknown> {
       usage: this.#usage,
       // A turn left running and not finished now is over, and must hold no
       // `maxRunningAgents` slot or be finished at the next boot.
-      ...(stored?.status === "running" && !continuing
+      ...(leftBehind
         ? { status: "idle" as const, conversationState: this.#conversationState() }
         : {}),
     });
@@ -670,14 +692,17 @@ export class RunningAgent<Output = unknown> {
       const violations = await this.#enforceRateLimit(this.#rateLimit.rules);
       if (violations) return { status: "cancel", reason: "rate_limited", violations };
 
+      let kept = false;
       try {
         // Saved before the turn runs, so whoever reads the store sees the
         // message without waiting for the answer.
         const content = userContent(input, this.#config.maxMessageLength);
         this.#messages = [...this.#messages, message("user", content)];
+        kept = true;
         await this.#save({ conversationState: this.#conversationState(), status: "running" });
       } catch (error) {
-        await this.#saveAbandoned();
+        if (kept) await this.#closeTurn(this.#messages, REQUEST_INTERRUPTED);
+        else await this.#save({ status: "idle" }).catch(() => {});
         throw error;
       }
       return (await this.#runTurn(null, signal)) as TurnResult<Output>;
@@ -686,12 +711,13 @@ export class RunningAgent<Output = unknown> {
     }
   }
 
-  // A turn or step that ends without an answer - its caller gave up, the
-  // agent was killed, a save or the model's setup failed - is over: saved
-  // idle with nothing to finish and what it spent, so neither a limit nor a
-  // later resume or recovery takes it for one still running. Its message
-  // stays in the conversation, the steps it did not finish do not.
-  async #saveAbandoned(): Promise<void> {
+  // A turn that ends without an answer - its caller gave up, the agent was
+  // killed, a save or the model's setup failed - is closed: the steps it
+  // finished stay, a note tells the model the request was dropped, and it is
+  // saved idle with what it spent. So neither the next turn's model, nor a
+  // limit, nor a later resume or recovery takes it for one still under way.
+  async #closeTurn(messages: readonly Message[], note: string): Promise<void> {
+    this.#messages = [...messages, message("error", note)];
     await this.#save({
       conversationState: this.#conversationState(),
       status: "idle",
@@ -710,6 +736,12 @@ export class RunningAgent<Output = unknown> {
     const before = this.#messages;
     // Filled as the model answers, so a turn that never ends still has its usage.
     const turnUsage: UsageEntry[] = [];
+    const progress: TurnProgress = {
+      messages: before,
+      bindings: this.#bindings,
+      evaluating: false,
+    };
+    let savedLength = before.length;
 
     let run: ExecutorResult;
     try {
@@ -726,9 +758,10 @@ export class RunningAgent<Output = unknown> {
             executorState,
             signal,
             turnUsage,
+            progress,
             checkpoint: this.#stepPersistence
-              ? (checkpoint) =>
-                  this.#save({
+              ? async (checkpoint) => {
+                  await this.#save({
                     conversationState: {
                       messages: checkpoint.messages.slice(1),
                       bindings: checkpoint.bindings,
@@ -736,7 +769,9 @@ export class RunningAgent<Output = unknown> {
                       executorState: checkpoint.executorState,
                     },
                     usage: this.#persistedUsage(checkpoint.turnUsage),
-                  })
+                  });
+                  savedLength = checkpoint.messages.length;
+                }
               : undefined,
           });
           const assistantCount = (messages: readonly Message[]) =>
@@ -754,14 +789,20 @@ export class RunningAgent<Output = unknown> {
         },
       );
     } catch (error) {
-      if (!conversationScope) this.#bindings = base;
-      this.#usage = this.#persistedUsage(turnUsage);
       // A recovery given up on leaves the turn running, for a later one.
       if (this.#mode === "recover" && this.#lifetime.signal.aborted) {
+        this.#usage = this.#persistedUsage(turnUsage, savedLength);
         await this.#save({ usage: this.#usage }).catch(() => {});
-      } else {
-        await this.#saveAbandoned();
+        throw error;
       }
+      this.#bindings = conversationScope ? progress.bindings : base;
+      this.#usage = this.#persistedUsage(turnUsage, progress.messages.length);
+      const note = !signal.aborted
+        ? REQUEST_INTERRUPTED
+        : progress.evaluating
+          ? CODE_CANCELLED
+          : REQUEST_CANCELLED;
+      await this.#closeTurn(progress.messages, note);
       throw error;
     } finally {
       if (childrenBefore) {
@@ -946,14 +987,21 @@ export class RunningAgent<Output = unknown> {
 
   // The executor indexes the list it was given, which starts with the system
   // prompt. The stored conversation drops that prompt, so stored entries
-  // point one earlier.
-  #persistedUsage(turnUsage: readonly UsageEntry[]): UsageEntry[] | undefined {
+  // point one earlier, and an entry whose message is not among the first
+  // `keptLength` of that list points nowhere.
+  #persistedUsage(
+    turnUsage: readonly UsageEntry[],
+    keptLength = Number.POSITIVE_INFINITY,
+  ): UsageEntry[] | undefined {
     if (!this.#usage) return undefined;
     return [
       ...this.#usage,
       ...turnUsage.map((entry) => ({
         ...entry,
-        messageIndex: entry.messageIndex === null ? null : entry.messageIndex - 1,
+        messageIndex:
+          entry.messageIndex === null || entry.messageIndex >= keptLength
+            ? null
+            : entry.messageIndex - 1,
       })),
     ];
   }

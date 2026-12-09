@@ -20,6 +20,17 @@ export interface Checkpoint {
   turnUsage: readonly UsageEntry[];
 }
 
+/**
+ * How far a turn got, kept up to date as it goes: the conversation with the
+ * steps it finished, and whether the code of its last assistant message is
+ * being evaluated. A turn cut short is closed from it.
+ */
+export interface TurnProgress {
+  messages: readonly Message[];
+  bindings: unknown;
+  evaluating: boolean;
+}
+
 export interface ExecutorRun {
   agent: Agent<unknown>;
   /** The conversation so far, system prompt and the current user message included. */
@@ -34,6 +45,8 @@ export interface ExecutorRun {
   signal?: AbortSignal;
   /** Where the usage entries of the turn's model requests go as they arrive. Default: a new list. */
   turnUsage?: UsageEntry[];
+  /** Where the turn's progress goes as it is made. */
+  progress?: TurnProgress;
 }
 
 export interface ExecutorResult {
@@ -130,6 +143,11 @@ export async function runExecutor(run: ExecutorRun): Promise<ExecutorResult> {
   let iteration = run.executorState?.iteration ?? 0;
   let retries = run.executorState?.retries ?? 0;
   const turnUsage = run.turnUsage ?? [];
+  const progress = run.progress ?? { messages, bindings, evaluating: false };
+  const append = (entry: Message) => {
+    messages = [...messages, entry];
+    progress.messages = messages;
+  };
 
   const finished = (outcome: TurnOutcome): ExecutorResult => ({
     outcome,
@@ -217,7 +235,7 @@ export async function runExecutor(run: ExecutorRun): Promise<ExecutorResult> {
         }
 
         usage.messageIndex = messageCount;
-        messages = [...messages, message("assistant", JSON.stringify(object))];
+        append(message("assistant", JSON.stringify(object)));
         return [{ action: object as Action }, { object, usage }];
       },
     );
@@ -236,6 +254,7 @@ export async function runExecutor(run: ExecutorRun): Promise<ExecutorResult> {
     const request = turnUsage.at(-1);
     if (request) request.evals = 1;
 
+    progress.evaluating = true;
     const evaluation = await runEval({
       agent,
       code: action.code,
@@ -245,16 +264,17 @@ export async function runExecutor(run: ExecutorRun): Promise<ExecutorResult> {
       action: action.action as string,
       signal: run.signal,
     });
+    progress.evaluating = false;
     if (!evaluation.ok) return failed(evaluation.error);
 
     bindings = config.bindingScope === "iteration" ? undefined : evaluation.bindings;
-    messages = [
-      ...messages,
+    progress.bindings = bindings;
+    append(
       message(
         "eval_result",
         formatResult(evaluation.value, bindings, sandbox, config.maxMessageLength),
       ),
-    ];
+    );
 
     if (action.action === "eval_and_complete") {
       // Null is the result of a turn that has none, as `done` ends one. An
@@ -284,10 +304,9 @@ export async function runExecutor(run: ExecutorRun): Promise<ExecutorResult> {
     if (retries >= config.maxRetries) return { status: "cancel", reason: "reached_max_retries" };
 
     const text = truncateContent(error, config.maxMessageLength);
-    messages = [
-      ...messages,
+    append(
       message("error", `Code execution failed:\n\n${text}\n\nPlease fix the error and try again.`),
-    ];
+    );
     retries += 1;
     await checkpoint({ phase: "awaiting_llm", iteration, retries });
     return undefined;

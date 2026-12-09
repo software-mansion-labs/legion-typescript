@@ -25,7 +25,8 @@ export interface ConversationState {
 /**
  * One entry per model request, in order: the usage the provider reported,
  * when the response arrived, the position in the stored messages of the
- * assistant message it produced (`null` when it produced none), and
+ * assistant message it produced (`null` when it produced none, or when the
+ * conversation no longer holds it), and
  * `evals: 1` when its action ran code. An `eval` call records an entry with
  * no token counts.
  */

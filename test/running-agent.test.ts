@@ -1109,6 +1109,117 @@ describe("abandoned work", () => {
     expect(tokensOf(row)).toBe(700);
   });
 
+  const REQUEST_CANCELLED =
+    "This request was cancelled before it finished. Do not continue it unless you are asked again.";
+
+  test("a turn cut off between steps keeps the steps it finished, then says it was cancelled", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const model = scriptedModel([withTokens(evalAndContinue("x = 1"), 100), hang]);
+    const agent = await started(NoToolAgent, {
+      model,
+      store,
+      agentId: uniqueId(),
+      bindingScope: "conversation",
+    });
+
+    await expect(agent.call("work", { timeout: 200 })).rejects.toThrow();
+    const row = await store.get(agent.id);
+    const messages = row?.conversationState?.messages ?? [];
+    expect(messages.map((entry) => entry.type)).toEqual([
+      "user",
+      "assistant",
+      "eval_result",
+      "error",
+    ]);
+    expect(messages.at(-1)?.content).toBe(REQUEST_CANCELLED);
+    expect(row?.conversationState?.bindings).toEqual({ x: 1 });
+    expect(row?.usage?.map((entry) => [entry.totalTokens, entry.messageIndex])).toEqual([[100, 1]]);
+  });
+
+  test("a turn cut off while its code ran keeps that code, and says it was stopped", async () => {
+    const store = new RecordingStore();
+    const model = scriptedModel([
+      evalAndContinue("x = 1"),
+      evalAndContinue("y = 2; await SlowTool.wait(5000)"),
+    ]);
+    const agent = await started(SlowAgent, {
+      model,
+      store,
+      agentId: uniqueId(),
+      bindingScope: "conversation",
+    });
+
+    await expect(agent.call("work", { timeout: 300 })).rejects.toThrow();
+    const messages = (await store.get(agent.id))?.conversationState?.messages ?? [];
+    expect(messages.map((entry) => entry.type)).toEqual([
+      "user",
+      "assistant",
+      "eval_result",
+      "assistant",
+      "error",
+    ]);
+    expect(messages[3]?.content).toContain("SlowTool.wait(5000)");
+    expect(messages.at(-1)?.content).toBe(
+      "The code above was stopped before it finished, because the request was cancelled. " +
+        "What it already did stands; its variables were discarded and do not exist. " +
+        "Do not run it again unless you are asked.",
+    );
+    expect(textOf(await agent.eval("return [typeof x, typeof y]"))).toContain(
+      '"number",\n  "undefined"',
+    );
+  });
+
+  test("a turn that fails is closed as interrupted", async () => {
+    const store = new RecordingStore();
+    const refused = Object.assign(new Error("no API key"), { name: "AI_LoadAPIKeyError" });
+    const agent = await started(NoToolAgent, {
+      model: scriptedModel([refused]),
+      store,
+      agentId: uniqueId(),
+    });
+
+    await expect(agent.call("work")).rejects.toThrow("no API key");
+    const row = await store.get(agent.id);
+    expect(row?.status).toBe("idle");
+    expect(row?.conversationState?.messages.map((entry) => [entry.type, entry.content])).toEqual([
+      ["user", "work"],
+      [
+        "error",
+        "This request was interrupted before it finished. Do not continue it unless you are asked again.",
+      ],
+    ]);
+  });
+
+  for (const first of ["caller", "agent"] as const) {
+    test(`an execute run stopped by its caller and killed in one pass is closed (${first} first)`, async () => {
+      const store = new RecordingStore();
+      for (let round = 0; round < 20; round++) {
+        const agentId = uniqueId();
+        const controller = new AbortController();
+        const model = scriptedModel([
+          () => {
+            const giveUp = () => controller.abort(new Error("shutting down"));
+            const kill = () => lookup(agentId)?.kill(new Error("shutting down"));
+            if (first === "caller") {
+              giveUp();
+              kill();
+            } else {
+              kill();
+              giveUp();
+            }
+            return hang({ signal: controller.signal });
+          },
+        ]);
+        await expect(
+          execute(NoToolAgent, "work", { model, store, agentId, signal: controller.signal }),
+        ).rejects.toThrow("shutting down");
+        const row = await store.get(agentId);
+        expect(row?.status).toBe("idle");
+        expect(row?.conversationState?.messages.at(-1)?.content).toBe(REQUEST_CANCELLED);
+      }
+    });
+  }
+
   test("kill does not wait for a model that ignores the signal", async () => {
     const model = scriptedModel([() => new Promise(() => {})]);
     const agent = await started(NoToolAgent, { model });
