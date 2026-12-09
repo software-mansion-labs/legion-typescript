@@ -47,7 +47,9 @@ export async function start<Output>(
  * with `store` and `agentId`. When a live agent already owns that id, the
  * task goes to it instead, with `vault` for that call only, and it is left
  * running; it throws `AgentMismatchError` when that agent runs another
- * definition.
+ * definition. The run belongs to its caller: whether its `signal` aborts
+ * or its agent is killed, whichever comes first, the turn is closed for
+ * good and no recovery runs it again.
  */
 export async function execute<Output>(
   agent: Agent<Output>,
