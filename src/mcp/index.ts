@@ -291,6 +291,8 @@ export class McpServer {
       session = await this.#openSession(principal);
       session.touch();
       await session.transport.handleRequest(request, response, body);
+      // The transport refused the initialize, so no session was opened.
+      if (session.transport.sessionId === undefined) session.close();
     } finally {
       this.#opening.splice(this.#opening.indexOf(principal), 1);
     }

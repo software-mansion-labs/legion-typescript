@@ -3,7 +3,8 @@ import type { AddressInfo } from "node:net";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   agentTool,
   configure,
@@ -985,6 +986,17 @@ describe("the HTTP transport", () => {
     );
     expect((await post(perUser.url, { "x-user": "ada" })).status).toBe(503);
     expect((await post(perUser.url, { "x-user": "grace" })).status).toBe(200);
+  });
+
+  test("an initialize the transport refuses leaves no session behind", async () => {
+    const closes = vi.spyOn(StreamableHTTPServerTransport.prototype, "close");
+    cleanups.push(() => closes.mockRestore());
+    const { url } = await serve();
+    const before = closes.mock.calls.length;
+    for (let index = 0; index < 3; index++) {
+      expect((await post(url, { accept: "application/json" })).status).toBe(406);
+    }
+    expect(closes.mock.calls.length - before).toBe(3);
   });
 
   test("keeps at most 100 sessions open by default", async () => {
