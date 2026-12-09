@@ -966,6 +966,13 @@ describe("the HTTP transport", () => {
     expect((await post(perUser.url, { "x-user": "grace" })).status).toBe(200);
   });
 
+  test("keeps at most 100 sessions open by default", async () => {
+    const { url } = await serve();
+    const opened = await Promise.all(Array.from({ length: 99 }, () => post(url)));
+    expect(opened.map((response) => response.status)).toEqual(Array(99).fill(200));
+    expect((await post(url)).status).toBe(503);
+  });
+
   test("a session answers only the principal that opened it", async () => {
     const host = await serve({ authenticate: byUser }, { "x-user": "ada" });
     const list = (user: string) =>

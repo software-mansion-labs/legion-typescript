@@ -15,7 +15,7 @@ The first release: a TypeScript port of [Legion](https://github.com/software-man
   - An evaluation keeps at most 32 tool calls in flight, and one call's arguments may take 10,000,000 characters as JSON
 - **MCP server** - `createMcpServer` from `@swmansion/evoca/mcp` serves an agent to Claude Code, Cursor and other MCP hosts as `repl` and `help` tools, over stdio or Streamable HTTP
   - `authenticate`, `allowedOrigins`, and a `session` callback choosing the agent, vault and rate limits per call
-  - A session answers only the principal that opened it; `maxSessions` (1000) and `maxSessionsPerPrincipal` (20) cap how many are open
+  - A session answers only the principal that opened it; `maxSessions` (100) and `maxSessionsPerPrincipal` (20) cap how many are open
   - Needs the optional `@modelcontextprotocol/sdk` peer
 - **Vault** - per-request values tools read and generated code cannot; each call runs in its caller's async context
 - **Sub-agents** - `agentTool({ agents })` lets an agent delegate one task at a time, in parallel, or to a long-lived sub-agent, all within `maxSubAgents`; `parallel` and `pipeline` do the same from your code, and `humanTool` asks a person mid-task

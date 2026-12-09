@@ -104,7 +104,12 @@ export interface McpServerOptions {
   sessionIdleTimeout?: number;
   /**
    * HTTP sessions open at once, in all and per principal. An initialize
-   * request past either is answered with 503. Defaults 1000 and 20.
+   * request past either is answered with 503. Defaults 100 and 20.
+   *
+   * Size `maxSessions` against the heap: a session's anonymous agent holds
+   * up to about `evalHistory` x `maxMessageLength` characters of messages
+   * plus `maxBindingsBytes` of variables. With the MCP defaults, 40 x 40,000
+   * characters and 1 MB, that is about 2.7 MB a session, 270 MB for 100.
    */
   maxSessions?: number;
   maxSessionsPerPrincipal?: number;
@@ -119,7 +124,7 @@ export interface McpServerOptions {
 
 const DEFAULT_BUDGET = 2048;
 const THIRTY_MINUTES = 30 * 60_000;
-const MAX_SESSIONS = 1000;
+const MAX_SESSIONS = 100;
 const MAX_SESSIONS_PER_PRINCIPAL = 20;
 // The host's model keeps its own history and writes every step, so an MCP
 // agent keeps less than a chat one, unless its settings say otherwise.

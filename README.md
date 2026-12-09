@@ -120,7 +120,7 @@ Key `agentId` on the user, not on `call.auth.clientId`: that's the MCP client ap
 
 Without `session`, every MCP session gets an anonymous agent of its own that stops with the session. For a stdio server, pass the SDK's `StdioServerTransport` to `mcp.connect()`.
 
-A session answers only the caller that opened it, by its token unless `principal` says otherwise, and the server keeps at most `maxSessions` (1000) open, `maxSessionsPerPrincipal` (20) per caller. An MCP agent keeps the last 40 messages of its conversation, since the client's model has its own, and 1 MB of variables unless its `maxBindingsBytes` says otherwise.
+A session answers only the caller that opened it, by its token unless `principal` says otherwise, and the server keeps at most `maxSessions` (100) open, `maxSessionsPerPrincipal` (20) per caller. An MCP agent keeps the last 40 messages of its conversation, since the client's model has its own, and 1 MB of variables unless its `maxBindingsBytes` says otherwise.
 
 ## Features
 
