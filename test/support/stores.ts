@@ -18,6 +18,30 @@ export class RecordingStore extends MemoryStore {
   }
 }
 
+/**
+ * A memory store that claims ids as one shared across processes would: it
+ * counts the claims this process holds, and refuses ids in `heldElsewhere`.
+ */
+export class ClaimingStore extends RecordingStore {
+  readonly held = new Map<string, number>();
+  readonly heldElsewhere = new Set<string>();
+  readonly claims: string[] = [];
+
+  async claim(agentId: string): Promise<boolean> {
+    if (this.heldElsewhere.has(agentId)) return false;
+    this.claims.push(agentId);
+    this.held.set(agentId, (this.held.get(agentId) ?? 0) + 1);
+    return true;
+  }
+
+  async release(agentId: string): Promise<void> {
+    const count = this.held.get(agentId) ?? 0;
+    if (count === 0) throw new Error(`released ${agentId}, which this process does not hold`);
+    if (count === 1) this.held.delete(agentId);
+    else this.held.set(agentId, count - 1);
+  }
+}
+
 /** A limiter that records what it was asked and denies identities marked `deny`. */
 export class ScriptedLimiter implements RateLimiter {
   enforced: { agentId: string; rules: readonly CompleteRule[] }[] = [];

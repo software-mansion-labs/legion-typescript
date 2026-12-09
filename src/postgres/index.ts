@@ -1,5 +1,6 @@
 import { promisify } from "node:util";
 import { gunzip, gzip } from "node:zlib";
+import { logger } from "../config.js";
 import {
   type CompleteRule,
   findViolations,
@@ -33,9 +34,18 @@ interface Queryable {
   query(text: string, values?: unknown[]): Promise<QueryResult>;
 }
 
+interface PooledConnection extends Queryable {
+  /** Gives the connection back, or closes it when passed an error or `true`. */
+  release(destroy?: Error | boolean): void;
+  on?(event: "error", listener: (error: Error) => void): unknown;
+  off?(event: "error", listener: (error: Error) => void): unknown;
+}
+
 /** What Evoca needs from a connection pool. A `pg.Pool` is one. */
 export interface PostgresPool extends Queryable {
-  connect(): Promise<Queryable & { release(): void }>;
+  connect(): Promise<PooledConnection>;
+  /** A `pg.Pool`'s settings: a store checks that `max` is at least 2. */
+  readonly options?: { readonly max?: number };
 }
 
 const DEFAULT_TABLE = "evoca_agents";
@@ -187,13 +197,35 @@ export interface PostgresStoreOptions {
  * The row's `status` is `'running'` while a turn runs. The migration installs
  * a trigger that `pg_notify`s the table's name with the `agent_id` on every
  * insert and update, so a consumer can follow changes without polling.
+ *
+ * Several processes may share the table, but serve each conversation from
+ * one process at a time, as an agent lives in the memory of one. What the
+ * store guards itself is the turn: every turn claims its `agent_id` for its
+ * process while it runs (see `claim`), so a turn that would overlap one
+ * another process runs fails with `ClaimedElsewhereError` instead of running
+ * twice, and recovery skips every turn a live process is running. Claims are
+ * session-level advisory locks, so the pool must hand out real server
+ * sessions: pgbouncer in transaction mode does not. The pool must hold at
+ * least two connections: one holds this process's claims, the others save.
  */
 export class PostgresStore implements Store {
   readonly pool: PostgresPool;
   readonly table: string;
   readonly persistenceFrequency: PersistenceFrequency;
 
+  readonly #claims = new Map<string, number>();
+  #claimsConnection: PooledConnection | undefined;
+  #onClaimsError: ((error: Error) => void) | undefined;
+  #claimsQueue: Promise<unknown> = Promise.resolve();
+
   constructor(options: PostgresStoreOptions) {
+    const max = options.pool.options?.max;
+    if (typeof max === "number" && max < 2) {
+      throw new RangeError(
+        "a PostgresStore needs a pool of at least two connections: one holds the claims of " +
+          `running turns, the others save; got max: ${max}`,
+      );
+    }
     this.pool = options.pool;
     this.table = checkedTable(options.table);
     this.persistenceFrequency = options.persistenceFrequency ?? "turn";
@@ -246,14 +278,114 @@ export class PostgresStore implements Store {
     );
   }
 
-  async claimRecovery(agentId: string): Promise<boolean> {
-    const result = await this.pool.query(
-      `UPDATE ${this.table} SET status = 'idle', updated_at = now()
-        WHERE agent_id = $1 AND status = 'running'`,
-      [agentId],
-    );
-    return result.rowCount === 1;
+  /**
+   * Claims `agentId` for this process and resolves whether it got it:
+   * `false` while another process holds it. `release` gives it up.
+   *
+   * A claim is a session-level advisory lock on the table and the id. All
+   * of the store's claims share one connection of the pool, taken with the
+   * first claim and given back with the last, and claims and releases run
+   * one at a time on it, so claims hold one connection whatever the number
+   * of turns under way. They end with the process that holds them. If that
+   * connection breaks, the claims are lost: that is logged as a warning, and
+   * the next claim takes a fresh connection.
+   */
+  claim(agentId: string): Promise<boolean> {
+    return this.#oneAtATime(async () => {
+      // No row can be saved under it, so there is nothing to claim.
+      if (!isStorable(agentId)) return true;
+      const held = this.#claims.get(agentId) ?? 0;
+      if (held > 0) {
+        this.#claims.set(agentId, held + 1);
+        return true;
+      }
+
+      const connection = await this.#connectionForClaims();
+      let claimed: boolean;
+      try {
+        const result = await connection.query(
+          "SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS claimed",
+          [this.#claimKey(agentId)],
+        );
+        claimed = result.rows[0]?.claimed === true;
+      } catch (error) {
+        this.#dropClaims(connection, error);
+        throw error;
+      }
+      if (claimed) this.#claims.set(agentId, 1);
+      else if (this.#claims.size === 0) this.#giveBackClaimsConnection();
+      return claimed;
+    });
   }
+
+  /** Gives up one claim on `agentId` that `claim` took. */
+  release(agentId: string): Promise<void> {
+    return this.#oneAtATime(async () => {
+      const held = this.#claims.get(agentId) ?? 0;
+      if (held > 1) this.#claims.set(agentId, held - 1);
+      if (held !== 1) return;
+
+      this.#claims.delete(agentId);
+      const connection = this.#claimsConnection as PooledConnection;
+      try {
+        await connection.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [
+          this.#claimKey(agentId),
+        ]);
+      } catch (error) {
+        this.#dropClaims(connection, error);
+        return;
+      }
+      if (this.#claims.size === 0) this.#giveBackClaimsConnection();
+    });
+  }
+
+  #oneAtATime<Result>(work: () => Promise<Result>): Promise<Result> {
+    const done = this.#claimsQueue.then(work);
+    this.#claimsQueue = done.catch(() => {});
+    return done;
+  }
+
+  #claimKey(agentId: string): string {
+    return `${this.table}:${agentId}`;
+  }
+
+  async #connectionForClaims(): Promise<PooledConnection> {
+    if (this.#claimsConnection) return this.#claimsConnection;
+    const connection = await this.pool.connect();
+    // Stays attached once the connection is dropped: a broken connection
+    // may report more errors, and one nobody listens to ends the process.
+    const onError = (error: Error) => this.#dropClaims(connection, error);
+    connection.on?.("error", onError);
+    this.#claimsConnection = connection;
+    this.#onClaimsError = onError;
+    return connection;
+  }
+
+  #giveBackClaimsConnection(): void {
+    const connection = this.#claimsConnection;
+    if (!connection) return;
+    this.#claimsConnection = undefined;
+    if (this.#onClaimsError) connection.off?.("error", this.#onClaimsError);
+    connection.release();
+  }
+
+  #dropClaims(connection: PooledConnection, error: unknown): void {
+    if (this.#claimsConnection !== connection) return;
+    if (this.#claims.size > 0) {
+      logger().warn(
+        `This process lost its claims on ${this.#claims.size} agent ids in ${this.table}: the ` +
+          `connection holding them broke (${String(error)}). Turns under way go on, but another ` +
+          "process may now start them too",
+      );
+    }
+    this.#claims.clear();
+    this.#claimsConnection = undefined;
+    connection.release(error instanceof Error ? error : true);
+  }
+}
+
+function isStorable(agentId: unknown): agentId is string {
+  return typeof agentId === "string" && agentId.isWellFormed() && !agentId.includes("\u0000");
 }
 
 const PAYLOAD_KEYS = new Set([

@@ -78,6 +78,7 @@ export {
   AgentMismatchError,
   AgentStoppedError,
   type CallOptions,
+  ClaimedElsewhereError,
   type EvalOptions,
   type EvalResult,
   type RateLimited,

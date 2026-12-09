@@ -30,7 +30,7 @@ import {
   resolveRateLimit,
   type Spend,
 } from "./rate-limiter.js";
-import { claim, release } from "./registry.js";
+import { claim, liveAgent, release } from "./registry.js";
 import type { EvalOutcome, Sandbox } from "./sandbox/sandbox.js";
 import {
   type ConversationState,
@@ -139,6 +139,18 @@ export class AgentMismatchError extends Error {
   }
 }
 
+/**
+ * Another process is running a turn of the conversation under `agentId`.
+ * Thrown by a start, `call` or `execute` whose store claims ids across
+ * processes, as `PostgresStore` does. Nothing was saved and nothing runs.
+ */
+export class ClaimedElsewhereError extends Error {
+  override readonly name = "ClaimedElsewhereError";
+  constructor(readonly agentId: string) {
+    super(`another process is running a turn of this conversation (${JSON.stringify(agentId)})`);
+  }
+}
+
 /** Thrown by `start` when a rate limit denies it. Nothing is left running or saved. */
 export class RateLimitedError extends Error {
   override readonly name = "RateLimitedError";
@@ -187,6 +199,7 @@ export class RunningAgent<Output = unknown> {
   readonly #vault: Readonly<Record<string, unknown>>;
   readonly #evalHistory: number;
   readonly #parentAgentId: string | undefined;
+  readonly #mode: StartMode;
   readonly #lifetime = new AbortController();
   readonly #children = new Set<RunningAgent<unknown>>();
 
@@ -202,10 +215,11 @@ export class RunningAgent<Output = unknown> {
   #closed = false;
   #announced = false;
   #finalized = false;
+  #claims = 0;
   #idleTimer: ReturnType<typeof setTimeout> | undefined;
   #resolveStopped!: () => void;
 
-  private constructor(agent: Agent<Output>, options: StartOptions) {
+  private constructor(agent: Agent<Output>, options: StartOptions, mode: StartMode) {
     const scope = currentScope();
     const configuration = currentConfiguration();
 
@@ -236,6 +250,7 @@ export class RunningAgent<Output = unknown> {
     this.#vault = withoutReservedKeys(options.vault ?? {});
     this.#evalHistory = options.evalHistory ?? Number.POSITIVE_INFINITY;
     this.#parentAgentId = scope.agent?.agentId;
+    this.#mode = mode;
     this.stopped = new Promise((resolve) => {
       this.#resolveStopped = resolve;
     });
@@ -263,7 +278,10 @@ export class RunningAgent<Output = unknown> {
     options: StartOptions,
     mode: StartMode,
   ): Promise<{ running: RunningAgent<Output>; continued: Promise<void> | undefined }> {
-    const running = new RunningAgent(agent, options);
+    // A start under an id a recovery is finishing waits for that turn, and
+    // reads what it saved.
+    if (mode !== "recover" && options.agentId !== undefined) await recoveryOver(options.agentId);
+    const running = new RunningAgent(agent, options, mode);
 
     let interrupted: ExecutorState | null | undefined;
     try {
@@ -277,10 +295,14 @@ export class RunningAgent<Output = unknown> {
     if (interrupted !== undefined) {
       const executorState = interrupted;
       continued = running.#enqueue(async () => {
-        await running.#runTurn(executorState, running.#lifetime.signal);
+        try {
+          await running.#runTurn(executorState, running.#lifetime.signal);
+        } finally {
+          await running.#release();
+        }
       });
       if (mode === "recover") {
-        continued = continued.finally(() => running.#stopWhenIdle());
+        continued = continued.finally(() => running.stop());
       } else {
         continued.catch((error: unknown) => {
           if (!running.#closed)
@@ -292,17 +314,6 @@ export class RunningAgent<Output = unknown> {
     }
 
     return { running, continued };
-  }
-
-  // A recovery's agent stops once it is idle: messages sent while it
-  // finished the turn - users who were mid-chat during a deploy - are
-  // answered first.
-  async #stopWhenIdle(): Promise<void> {
-    for (let tail = this.#tail; ; tail = this.#tail) {
-      await tail;
-      if (tail === this.#tail) break;
-    }
-    await this.stop();
   }
 
   /** Whether the agent is still running. */
@@ -319,8 +330,13 @@ export class RunningAgent<Output = unknown> {
    * Sends a message and waits for the turn's result. A message is text, a
    * content part (`image`, `imageUrl`, `file`, `text`) or a list of them;
    * anything else is rendered as text.
+   *
+   * Rejects with `ClaimedElsewhereError`, the message neither kept nor
+   * saved, when the store claims ids across processes and another process
+   * is running a turn of the conversation.
    */
   call(input: unknown, options: CallOptions = {}): Promise<TurnResult<Output>> {
+    if (this.#mode === "recover") return Promise.reject(new AgentStoppedError(this.id));
     const signal = callSignal(options);
     return this.#enqueue(
       () => this.#handleMessage(input, this.#turnSignal(signal)),
@@ -348,6 +364,7 @@ export class RunningAgent<Output = unknown> {
    * Variables persist between calls unless `bindingScope` is `"iteration"`.
    */
   eval(code: string, options: EvalOptions = {}): Promise<EvalResult> {
+    if (this.#mode === "recover") return Promise.reject(new AgentStoppedError(this.id));
     const signal = callSignal(options);
     return this.#enqueue(
       () => this.#handleEval(code, options, this.#turnSignal(signal)),
@@ -406,6 +423,14 @@ export class RunningAgent<Output = unknown> {
     return this.#vault;
   }
 
+  /**
+   * @internal Whether this is the temporary agent of a recovery. It finishes
+   * one turn and stops, refuses calls, and is never handed out.
+   */
+  get recovering(): boolean {
+    return this.#mode === "recover";
+  }
+
   /** @internal Calls waiting for the one under way, if any, to finish. */
   get queued(): number {
     return this.#queued;
@@ -423,6 +448,22 @@ export class RunningAgent<Output = unknown> {
       this.#config.sandbox ?? (await import("./sandbox/javascript.js")).javascriptSandbox;
     await checkModel(this.#config.model);
 
+    // Held through the read of the row, the decision and the save, so no
+    // other process runs a turn of the conversation in between. A turn left
+    // to finish takes the claim over.
+    await this.#claim();
+    let interrupted: ExecutorState | null | undefined;
+    try {
+      interrupted = await this.#restore(mode);
+    } catch (error) {
+      await this.#release();
+      throw error;
+    }
+    if (interrupted === undefined) await this.#release();
+    return interrupted;
+  }
+
+  async #restore(mode: StartMode): Promise<ExecutorState | null | undefined> {
     const stored = await this.#store?.get(this.id);
     if (stored?.agent !== undefined && stored.agent !== this.agent.name) {
       throw new AgentMismatchError(this.id, stored.agent);
@@ -466,11 +507,9 @@ export class RunningAgent<Output = unknown> {
     const state = stored?.conversationState;
     const interrupted = state?.executorState ?? null;
     // Only a turn whose process died under it is finished: one its caller
-    // gave up on, or that was killed, was saved idle.
-    const unfinished = mode !== "normal" && stored?.status === "running" && unfinishedTurn(state);
-    // Another process may be finishing the same turn: only the one that
-    // takes it from the store does, and the others leave the row to it.
-    const continuing = unfinished && ((await this.#store?.claimRecovery?.(this.id)) ?? true);
+    // gave up on, or that was killed, was saved idle, and one a live process
+    // runs holds the claim.
+    const continuing = mode !== "normal" && stored?.status === "running" && unfinishedTurn(state);
     this.#messages = [message("system", prompt), ...(state?.messages ?? [])];
     this.#baseBindings = state?.baseBindings;
     this.#bindings = state?.bindings;
@@ -496,7 +535,7 @@ export class RunningAgent<Output = unknown> {
       usage: this.#usage,
       // A turn left running and not finished now is over, and must hold no
       // `maxRunningAgents` slot or be finished at the next boot.
-      ...(stored?.status === "running" && !unfinished
+      ...(stored?.status === "running" && !continuing
         ? { status: "idle" as const, conversationState: this.#conversationState() }
         : {}),
     });
@@ -504,11 +543,31 @@ export class RunningAgent<Output = unknown> {
     return continuing ? interrupted : undefined;
   }
 
+  async #claim(): Promise<void> {
+    if (!this.#store?.claim) return;
+    if (!(await this.#store.claim(this.id))) throw new ClaimedElsewhereError(this.id);
+    this.#claims++;
+  }
+
+  async #release(): Promise<void> {
+    if (this.#claims === 0) return;
+    this.#claims--;
+    try {
+      await this.#store?.release?.(this.id);
+    } catch (error) {
+      logger().error(
+        `${this.agent.name} failed to release its claim on ${this.id}: ${inspect(error)}`,
+      );
+    }
+  }
+
   #finalize(): void {
     if (this.#finalized) return;
     this.#finalized = true;
     if (this.#idleTimer) clearTimeout(this.#idleTimer);
     for (const child of this.#children) child.kill();
+    // Claims a turn never got to release: it was stopped before it started.
+    while (this.#claims > 0) void this.#release();
     release(this.id, this as RunningAgent<unknown>);
     if (this.#announced) this.#emit("agent.stopped");
     this.#resolveStopped();
@@ -606,20 +665,25 @@ export class RunningAgent<Output = unknown> {
   // Turns --------------------------------------------------------------------
 
   async #handleMessage(input: unknown, signal: AbortSignal): Promise<TurnResult<Output>> {
-    const violations = await this.#enforceRateLimit(this.#rateLimit.rules);
-    if (violations) return { status: "cancel", reason: "rate_limited", violations };
-
+    await this.#claim();
     try {
-      // Saved before the turn runs, so whoever reads the store sees the
-      // message without waiting for the answer.
-      const content = userContent(input, this.#config.maxMessageLength);
-      this.#messages = [...this.#messages, message("user", content)];
-      await this.#save({ conversationState: this.#conversationState(), status: "running" });
-    } catch (error) {
-      await this.#saveAbandoned();
-      throw error;
+      const violations = await this.#enforceRateLimit(this.#rateLimit.rules);
+      if (violations) return { status: "cancel", reason: "rate_limited", violations };
+
+      try {
+        // Saved before the turn runs, so whoever reads the store sees the
+        // message without waiting for the answer.
+        const content = userContent(input, this.#config.maxMessageLength);
+        this.#messages = [...this.#messages, message("user", content)];
+        await this.#save({ conversationState: this.#conversationState(), status: "running" });
+      } catch (error) {
+        await this.#saveAbandoned();
+        throw error;
+      }
+      return (await this.#runTurn(null, signal)) as TurnResult<Output>;
+    } finally {
+      await this.#release();
     }
-    return (await this.#runTurn(null, signal)) as TurnResult<Output>;
   }
 
   // A turn or step that ends without an answer - its caller gave up, the
@@ -692,7 +756,12 @@ export class RunningAgent<Output = unknown> {
     } catch (error) {
       if (!conversationScope) this.#bindings = base;
       this.#usage = this.#persistedUsage(turnUsage);
-      await this.#saveAbandoned();
+      // A recovery given up on leaves the turn running, for a later one.
+      if (this.#mode === "recover" && this.#lifetime.signal.aborted) {
+        await this.#save({ usage: this.#usage }).catch(() => {});
+      } else {
+        await this.#saveAbandoned();
+      }
       throw error;
     } finally {
       if (childrenBefore) {
@@ -894,6 +963,12 @@ function shifted(entry: UsageEntry, dropped: number): UsageEntry {
   if (entry.messageIndex === null) return entry;
   const messageIndex = entry.messageIndex - dropped;
   return { ...entry, messageIndex: messageIndex < 0 ? null : messageIndex };
+}
+
+async function recoveryOver(agentId: string): Promise<void> {
+  for (let live = liveAgent(agentId); live?.recovering; live = liveAgent(agentId)) {
+    await live.stopped;
+  }
 }
 
 function callSignal(options: CallOptions): AbortSignal | undefined {

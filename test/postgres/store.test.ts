@@ -125,15 +125,6 @@ describe.skipIf(!pool)("PostgresStore", () => {
     expect(await store.get(agentId)).toBeUndefined();
   });
 
-  test("claims an interrupted run for one recovery, however many ask at once", async () => {
-    const agentId = uniqueId();
-    await store.save({ agentId, status: "running" });
-    const claims = await Promise.all(Array.from({ length: 5 }, () => store.claimRecovery(agentId)));
-    expect(claims.filter(Boolean)).toHaveLength(1);
-    expect((await store.get(agentId))?.status).toBe("idle");
-    expect(await store.claimRecovery(uniqueId("missing"))).toBe(false);
-  });
-
   test("list returns the newest conversations first, up to the limit", async () => {
     const ids = [uniqueId("list"), uniqueId("list"), uniqueId("list")];
     for (const agentId of ids) {

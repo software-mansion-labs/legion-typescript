@@ -42,6 +42,16 @@ export async function testPool(): Promise<pg.Pool | undefined> {
   return new pg.Pool({ ...connection, database: DATABASE, max: 30 });
 }
 
+/** Another pool on the test database, as a second process would have. */
+export function otherPool(max: number, applicationName?: string): pg.Pool {
+  return new pg.Pool({
+    ...connection,
+    database: DATABASE,
+    max,
+    ...(applicationName ? { application_name: applicationName } : {}),
+  });
+}
+
 export function listener(): pg.Client {
   return new pg.Client({ ...connection, database: DATABASE });
 }

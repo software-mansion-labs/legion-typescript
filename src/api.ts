@@ -6,6 +6,7 @@ import {
   AgentAlreadyStartedError,
   AgentMismatchError,
   type CallOptions,
+  ClaimedElsewhereError,
   RateLimitedError,
   RunningAgent,
   type StartOptions,
@@ -25,9 +26,10 @@ import { currentScope, withoutReservedKeys } from "./vault.js";
  *
  * With a store and an `agentId`, the conversation saved under that id is
  * continued. Throws `RateLimitedError` when a rate limit denies the start,
- * `AgentAlreadyStartedError` when a live agent owns the id, and
+ * `AgentAlreadyStartedError` when a live agent owns the id,
  * `AgentMismatchError` when the stored conversation belongs to another agent
- * definition.
+ * definition, and `ClaimedElsewhereError` when the store claims ids across
+ * processes and another process is running a turn of the conversation.
  */
 export async function start<Output>(
   agent: Agent<Output>,
@@ -73,9 +75,13 @@ export async function execute<Output>(
   }
 }
 
-/** The live agent that owns `agentId` in this process, if one does. */
+/**
+ * The live agent that owns `agentId` in this process, if one does. The
+ * temporary agent of a recovery is not handed out: `resume` waits for it.
+ */
 export function lookup(agentId: string): RunningAgent | undefined {
-  return liveAgent(checkedId(agentId));
+  const live = liveAgent(checkedId(agentId));
+  return live?.recovering ? undefined : live;
 }
 
 /**
@@ -88,8 +94,11 @@ export function lookup(agentId: string): RunningAgent | undefined {
  * under - and, when its process stopped mid-turn, finishes that turn in the
  * background: from a saved checkpoint when one exists, or from a prompt with
  * nothing after it. A turn its caller gave up on, or that was killed, was
- * saved as over and is not run again. Returns `undefined` when the store has
- * no conversation of a defined agent under that id.
+ * saved as over and is not run again. While a recovery in this process
+ * finishes a turn of the conversation, it waits for that turn and then
+ * starts a new agent with these options. Throws `ClaimedElsewhereError`
+ * while another process runs a turn of it. Returns `undefined` when the
+ * store has no conversation of a defined agent under that id.
  *
  * Rate-limit rules and vault values are not saved, so pass them again.
  */
@@ -98,7 +107,7 @@ export async function resume(
   options: StartOptions = {},
 ): Promise<RunningAgent | undefined> {
   const store = requiredStore(options, "resume");
-  const live = liveAgent(checkedId(agentId));
+  const live = lookup(agentId);
   if (live) return withVault(live, options.vault);
 
   const stored = await store.get(agentId);
@@ -145,11 +154,12 @@ export type RecoverResult = "recovered" | "already_running" | "not_recoverable";
  * too could do the same work twice. Unlike `resume`, no live agent is
  * returned - a temporary one drives the turn to its end and stops.
  *
- * The recovered turn was already allowed, so it is not rate limited. A store
- * with `claimRecovery`, as both built-in ones have, hands each turn to one
- * recovery, whatever the processes that try; a turn interrupted again while
- * recovered is not recovered a second time. An agent id is otherwise driven
- * by one process at a time: run each conversation in one process.
+ * The recovered turn was already allowed, so it is not rate limited. With a
+ * store that claims ids across processes, as `PostgresStore` does, a turn
+ * that a live process is running is skipped, as `"already_running"`, so every
+ * process may recover at boot, as in a rolling deploy. Without one, recovery
+ * is safe in one process only. Giving up on the recovery, with the `signal`
+ * option, stops its agent but leaves the turn running, for a later recovery.
  */
 export async function recover(agentId: string, options: StartOptions = {}): Promise<RecoverResult> {
   const store = requiredStore(options, "recover");
@@ -172,12 +182,16 @@ export async function recover(agentId: string, options: StartOptions = {}): Prom
       { rateLimit: { rules: [] }, ...options, agentId, store },
       "recover",
     );
-    // Taken by another recovery between the read above and the claim.
-    if (!continued) return "already_running";
+    // Finished by another process between the read above and the claim.
+    if (!continued) return "not_recoverable";
     await continued;
     return "recovered";
   } catch (error) {
     if (error instanceof AgentAlreadyStartedError) return "already_running";
+    if (error instanceof ClaimedElsewhereError) {
+      logger().info(`Recovery skips the agent ${agentId}: another process is running its turn`);
+      return "already_running";
+    }
     throw error;
   }
 }
@@ -201,9 +215,14 @@ export interface RecoveryOptions {
 
 /**
  * Recovers every interrupted root run among the newest conversations of
- * `stores`. Call it once when the application starts, after the modules that
+ * `stores`. Call it when the application starts, after the modules that
  * define its agents are loaded. Returns the ids it recovered; one that fails
- * is logged and the others go on.
+ * is logged and the others go on. A turn a live process is running is
+ * skipped, so it is safe at every instance's boot.
+ *
+ * A turn whose process dies after this ran stays `running` until the next
+ * call, so call it again later, on a timer for one, or until the next start
+ * of its id, which closes it.
  */
 export async function recoverInterrupted(options: RecoveryOptions): Promise<string[]> {
   const interrupted: { store: Store; stored: StorePayload }[] = [];

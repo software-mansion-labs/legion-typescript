@@ -64,6 +64,14 @@ export interface StorePayload {
  * an answer is a commit receipt. A store whose `persistenceFrequency` is
  * `"step"` is also saved after every evaluation result and recoverable
  * error, with the state needed to finish the turn after a crash.
+ *
+ * A store several processes share may also claim ids across them, with
+ * `claim` and `release`. Evoca then holds a claim on an agent's id for every
+ * turn of its model and while a start reads and saves the row, so a turn
+ * that would overlap one another process runs fails with
+ * `ClaimedElsewhereError`, and recovery skips every turn a live process is
+ * running. Without them, turns and recovery are kept apart within one
+ * process only.
  */
 export interface Store {
   /** The conversation saved under `agentId`, or `undefined`. */
@@ -73,12 +81,13 @@ export interface Store {
   /** Saves a partial update. Throws when it cannot. */
   save(payload: StorePayload): Promise<void>;
   /**
-   * Takes an interrupted run for recovery: sets its status from `"running"`
-   * to `"idle"` in one atomic step, and resolves whether this call did. With
-   * it, processes that recover at once finish each turn once; without it,
-   * recovery is safe in one process only.
+   * Claims `agentId` for this process and resolves whether it got it:
+   * `false` while another process holds it. An id claimed twice in one
+   * process stays claimed until its second `release`.
    */
-  claimRecovery?(agentId: string): Promise<boolean>;
+  claim?(agentId: string): Promise<boolean>;
+  /** Gives up one claim on `agentId` that `claim` took. */
+  release?(agentId: string): Promise<void>;
   /** Default `"turn"`. */
   readonly persistenceFrequency?: PersistenceFrequency;
 }

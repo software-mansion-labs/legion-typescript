@@ -19,7 +19,9 @@ The first release: a TypeScript port of [Legion](https://github.com/software-man
   - Needs the optional `@modelcontextprotocol/sdk` peer
 - **Vault** - per-request values tools read and generated code cannot; each call runs in its caller's async context
 - **Sub-agents** - `agentTool({ agents })` lets an agent delegate one task at a time, in parallel, or to a long-lived sub-agent, all within `maxSubAgents`; `parallel` and `pipeline` do the same from your code, and `humanTool` asks a person mid-task
-- **Persistence and recovery** - `MemoryStore`, and `PostgresStore` with `migrate` from `@swmansion/evoca/postgres` on your `pg` pool; `resume`, `recover` and `recoverInterrupted` finish a turn a crash or deploy cut short, each turn by one recovery even with several processes
+- **Persistence and recovery** - `MemoryStore`, and `PostgresStore` with `migrate` from `@swmansion/evoca/postgres` on your `pg` pool; `resume`, `recover` and `recoverInterrupted` finish a turn a crash or deploy cut short
+  - `PostgresStore` claims an agent's id across processes for every turn, with an advisory lock on one shared connection: recovery skips a turn a live process is running, so it is safe at every instance's boot, and a turn that would overlap another process's fails with `ClaimedElsewhereError`
+  - A start under an id a recovery is finishing waits for that turn, then starts with its own options
 - **Rate limiting** - caps per user, IP or tenant on agents, tokens and evaluations per window, and on concurrent turns, with `MemoryRateLimiter` and `PostgresRateLimiter`
 - **Eval guard** - an `evalGuard` vets every snippet before it runs; `llmGuard({ policy })` reviews it with a model
 - **Telemetry** - `Telemetry.attach` receives an event for every turn, model request, evaluation and MCP call
