@@ -437,6 +437,28 @@ describe("isolation", () => {
     expect(Object.assign({}, outcome.value)).not.toHaveProperty("isAdmin");
   });
 
+  test("a tool argument cannot carry a __proto__ key to the host, and the references in it still resolve", async () => {
+    const received: unknown[] = [];
+    const Keeper: SandboxTool = {
+      name: "Keeper",
+      functions: {
+        keep: (value: unknown) => {
+          received.push(value);
+          return null;
+        },
+      },
+    };
+    await value(
+      `return Keeper.keep([JSON.parse('{"name":"x","__proto__":{"isAdmin":true},"inner":{"__proto__":{"isAdmin":true}}}'), [{ agent: FakeSubAgent }]])`,
+      { tools: [Keeper], references: [FakeSubAgent] },
+    );
+    const [[forged, nested]] = received as [[Record<string, unknown>, [{ agent: unknown }]]];
+    expect(Object.keys(forged)).toEqual(["name", "inner"]);
+    expect(Object.keys(forged.inner as object)).toEqual([]);
+    expect(Object.assign({}, forged)).not.toHaveProperty("isAdmin");
+    expect(nested[0].agent).toBe(FakeSubAgent);
+  });
+
   test("a tool call cannot name anything but the functions the run was given", async () => {
     for (const name of [
       "constructor",

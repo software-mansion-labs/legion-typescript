@@ -197,13 +197,7 @@ async function callTool(
 ): Promise<string> {
   let label = "tool call";
   try {
-    const call = JSON.parse(requestText, (key, value: unknown) => {
-      if (key === "__proto__") return undefined;
-      if (isRecord(value) && typeof value.__ref === "string" && references.has(value.__ref)) {
-        return references.get(value.__ref);
-      }
-      return value;
-    }) as ToolCall;
+    const call = parseGuestJson(requestText, references) as ToolCall;
 
     label = `${call.tool}.${call.function}`;
     const tool = tools.get(call.tool);
@@ -234,7 +228,7 @@ const MALFORMED = "evaluation crashed: the sandbox returned a malformed result";
 function outcome(responseText: string): EvalOutcome {
   let response: unknown;
   try {
-    response = JSON.parse(responseText, withoutProto);
+    response = parseGuestJson(responseText);
   } catch {
     return { ok: false, error: MALFORMED };
   }
@@ -250,8 +244,33 @@ function outcome(responseText: string): EvalOutcome {
   return { ok: false, error: response.error };
 }
 
-function withoutProto(key: string, value: unknown): unknown {
-  return key === "__proto__" ? undefined : value;
+// Parses what the guest sent, with its `__proto__` keys dropped and each
+// `{ __ref: name }` swapped for the host object of that name. The prelude's
+// own `JSON.stringify` wrote the text, and it spells every key out, so the
+// walk runs only on text that holds one of those keys.
+function parseGuestJson(text: string, references?: ReadonlyMap<string, unknown>): unknown {
+  const parsed: unknown = JSON.parse(text);
+  const swaps = references !== undefined && references.size > 0 && text.includes('"__ref"');
+  if (!swaps && !text.includes('"__proto__"')) return parsed;
+
+  const swapped = (value: unknown): unknown =>
+    swaps && isRecord(value) && typeof value.__ref === "string" && references.has(value.__ref)
+      ? references.get(value.__ref)
+      : value;
+  const root = swapped(parsed);
+  if (root !== parsed) return root;
+  const pending: object[] = typeof parsed === "object" && parsed !== null ? [parsed] : [];
+  for (let next = pending.pop(); next; next = pending.pop()) {
+    const record = next as Record<string, unknown>;
+    if (Object.hasOwn(record, "__proto__")) Reflect.deleteProperty(record, "__proto__");
+    for (const key of Object.keys(record)) {
+      const value = record[key];
+      const replacement = swapped(value);
+      if (replacement !== value) record[key] = replacement;
+      else if (typeof value === "object" && value !== null) pending.push(value);
+    }
+  }
+  return parsed;
 }
 
 // What JSON has no form for: a Map crosses as an object, a Set as an array,
