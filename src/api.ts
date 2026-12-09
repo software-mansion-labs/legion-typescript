@@ -98,7 +98,8 @@ export function lookup(agentId: string): RunningAgent | undefined {
  * finishes a turn of the conversation, it waits for that turn and then
  * starts a new agent with these options. Throws `ClaimedElsewhereError`
  * while another process runs a turn of it. Returns `undefined` when the
- * store has no conversation of a defined agent under that id.
+ * store has no conversation of a defined agent under that id, and warns
+ * when the conversation names an agent no module imported so far defines.
  *
  * Rate-limit rules and vault values are not saved, so pass them again.
  */
@@ -110,8 +111,7 @@ export async function resume(
   const live = lookup(agentId);
   if (live) return withVault(live, options.vault);
 
-  const stored = await store.get(agentId);
-  const agent = stored?.agent === undefined ? undefined : definedAgent(stored.agent);
+  const agent = storedAgent(await store.get(agentId));
   if (!agent) return undefined;
 
   try {
@@ -120,6 +120,18 @@ export async function resume(
     if (error instanceof AgentAlreadyStartedError) return withVault(error.agent, options.vault);
     throw error;
   }
+}
+
+function storedAgent(stored: StorePayload | undefined): Agent<unknown> | undefined {
+  if (stored?.agent === undefined) return undefined;
+  const agent = definedAgent(stored.agent);
+  if (!agent) {
+    logger().warn(
+      `The conversation stored under ${JSON.stringify(stored.agentId)} names the agent ` +
+        `${JSON.stringify(stored.agent)}, which no module imported so far defines`,
+    );
+  }
+  return agent;
 }
 
 // A live agent keeps the vault it started with, so one asked for with other
@@ -165,16 +177,15 @@ export async function recover(agentId: string, options: StartOptions = {}): Prom
   const store = requiredStore(options, "recover");
   if (liveAgent(checkedId(agentId))) return "already_running";
   const stored = await store.get(agentId);
-  const agent = stored?.agent === undefined ? undefined : definedAgent(stored.agent);
-
   if (
-    !agent ||
     stored?.status !== "running" ||
     stored.parentAgentId !== undefined ||
     !unfinishedTurn(stored.conversationState)
   ) {
     return "not_recoverable";
   }
+  const agent = storedAgent(stored);
+  if (!agent) return "not_recoverable";
 
   try {
     const { continued } = await RunningAgent.start(
@@ -217,8 +228,9 @@ export interface RecoveryOptions {
  * Recovers every interrupted root run among the newest conversations of
  * `stores`. Call it when the application starts, after the modules that
  * define its agents are loaded. Returns the ids it recovered; one that fails
- * is logged and the others go on. A turn a live process is running is
- * skipped, so it is safe at every instance's boot.
+ * is logged and the others go on, and so is one whose agent no module
+ * imported so far defines. A turn a live process is running is skipped, so
+ * it is safe at every instance's boot.
  *
  * A turn whose process dies after this ran stays `running` until the next
  * call, so call it again later, on a timer for one, or until the next start

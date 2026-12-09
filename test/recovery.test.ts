@@ -301,8 +301,13 @@ describe("resume", () => {
 
     await store.save({ agentId: "orphan", agent: "AgentThatWasNeverDefined", status: "idle" });
     expect(await resume("orphan", { store })).toBeUndefined();
+    expect(warnings).toEqual([
+      'The conversation stored under "orphan" names the agent "AgentThatWasNeverDefined", ' +
+        "which no module imported so far defines",
+    ]);
     await store.save({ agentId: "anonymous", status: "idle" });
     expect(await resume("anonymous", { store })).toBeUndefined();
+    expect(warnings).toHaveLength(1);
   });
 
   test("resume and recover name themselves when no store is available, and check the id", async () => {
@@ -513,6 +518,18 @@ describe("recoverInterrupted", () => {
     expect((await store.get(idle))?.conversationState?.executorState).not.toBeNull();
     expect((await store.get(child))?.status).toBe("running");
     expect((await store.get(outsideDriven))?.status).toBe("running");
+  });
+
+  test("an interrupted run of an agent no module defines is skipped with a warning", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const agentId = await interrupted(store, { agent: "AgentThatWasNeverDefined" });
+
+    expect(await recoverInterrupted({ stores: [store], scanLimit: 10 })).toEqual([]);
+    expect(warnings).toEqual([
+      `The conversation stored under ${JSON.stringify(agentId)} names the agent ` +
+        '"AgentThatWasNeverDefined", which no module imported so far defines',
+    ]);
+    expect((await store.get(agentId))?.status).toBe("running");
   });
 
   test("each recovered agent starts with the options its saved row maps to", async () => {
