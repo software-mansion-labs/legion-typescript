@@ -38,7 +38,7 @@ export interface EvalRun {
  * In order: the sandbox's static check, the eval guard, the evaluation under
  * the configured limits, and a size check of the variables it leaves behind.
  * Any of them failing is an error the agent reads; the previous variables
- * stand in that case.
+ * stand in that case, and the sub-agents the evaluation started are stopped.
  */
 export function runEval(run: EvalRun): Promise<EvalOutcome> {
   const { agent, code, config, sandbox } = run;
@@ -46,7 +46,18 @@ export function runEval(run: EvalRun): Promise<EvalOutcome> {
   const tools = sandboxTools(agent, scope.agent?.excludedTools);
 
   return Telemetry.span("sandbox.eval", { agent: agent.name, code }, async () => {
-    const outcome = await evaluate();
+    const parent = scope.agent?.runningAgent;
+    const childrenBefore = new Set(parent?.children);
+    let outcome: EvalOutcome | undefined;
+    try {
+      outcome = await evaluate();
+    } finally {
+      // The ids of the sub-agents a failed evaluation started went with its
+      // variables, so nothing could reach those sub-agents again.
+      if (!outcome?.ok) {
+        for (const child of parent?.children ?? []) if (!childrenBefore.has(child)) child.kill();
+      }
+    }
     return [
       outcome,
       outcome.ok

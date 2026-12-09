@@ -342,16 +342,38 @@ describe("long-lived sub-agents", () => {
     expect(agent.children).toEqual([]);
   });
 
-  test("a sub-agent outlives an evaluation killed at sandboxTimeout", async () => {
-    const agent = await owner(OwnerAgent, { sandboxTimeout: 150 });
-    const result = await agent.eval(
+  test("the sub-agents of an evaluation that fails stop with it, killed at sandboxTimeout or not", async () => {
+    const agent = await owner(ConversationOwnerAgent, { sandboxTimeout: 150, maxSubAgents: 2 });
+    await agent.eval("kept = (await AgentTool.start(ChildAgent)).id");
+    const [kept] = agent.children;
+
+    const timedOut = await agent.eval(
       "child = (await AgentTool.start(ChildAgent)).id; while (true) {}",
     );
+    expect(timedOut.status).toBe("error");
+    expect(agent.children).toEqual([kept]);
 
-    expect(result.status).toBe("error");
-    await sleep(100);
-    expect(agent.children).toHaveLength(1);
-    expect(agent.children[0]?.running).toBe(true);
+    const failed = await agent.eval(
+      'child = (await AgentTool.start(ChildAgent)).id; throw new Error("oops")',
+    );
+    expect(textOf(failed)).toContain("oops");
+    expect(agent.children).toEqual([kept]);
+    expect(kept?.running).toBe(true);
+    expect(textOf(await agent.eval('return AgentTool.call(ChildAgent, "one-off")'))).toContain(
+      "turn 1",
+    );
+  });
+
+  test("a failed evaluation of a turn stops its sub-agents, so the turn's next one can start more", async () => {
+    const model = scriptedModel([
+      evalAndContinue('a = (await AgentTool.start(ChildAgent)).id; throw new Error("oops")'),
+      evalAndComplete('return AgentTool.call(ChildAgent, "one-off")'),
+    ]);
+    const agent = await owner(ConversationOwnerAgent, { model, maxSubAgents: 1 });
+
+    const result = await agent.call("delegate");
+    expect(result).toMatchObject({ status: "ok", result: { status: "ok", result: "turn 1" } });
+    expect(agent.children).toEqual([]);
   });
 
   test("only the owner reaches a sub-agent, which stops with it even mid-turn", async () => {

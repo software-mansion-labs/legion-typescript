@@ -24,11 +24,12 @@ export interface AgentToolOptions {
  * Two settings of the starting agent bound its sub-agents: `maxSubAgents`
  * (how many run at once: long-lived ones, and the tasks of `call` and
  * `parallel` still running) and `subAgentIdleTimeout`. A long-lived
- * sub-agent also takes only a few messages queued at a time. Blocking calls
- * run inside the parent's
- * evaluation, so a whole sub-agent run counts against the parent's
- * `sandboxTimeout` and is stopped with it - raise it for agents that
- * delegate.
+ * sub-agent also takes only a few messages queued at a time, and stops
+ * with the evaluation that started it when that evaluation fails, since
+ * its id went with the evaluation's variables. Blocking calls run inside
+ * the parent's evaluation, so a whole sub-agent run counts against the
+ * parent's `sandboxTimeout` and is stopped with it - raise it for agents
+ * that delegate.
  *
  * Sub-agents inherit the parent's store, rate limit and vault. Left out when
  * the agent is served over MCP, where sub-agents would run tasks the caller
@@ -255,7 +256,8 @@ finishes. \`start\` keeps it running, so later messages continue its
 conversation - use it only when they depend on earlier ones. It resolves to
 \`{ status: "ok", id }\`: keep the id in a global and pass it to
 \`call(id, message)\`, which waits for the reply, or \`cast(id, message)\`,
-which discards the reply.
+which discards the reply. An execution that fails discards its globals and
+stops the sub-agents it started.
 
     writer = (await AgentTool.start(WriterAgent)).id;
     return (await AgentTool.call(writer, "Draft a release note for v2.")).result;

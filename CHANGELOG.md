@@ -20,6 +20,7 @@ The first release: a TypeScript port of [Legion](https://github.com/software-man
   - Needs the optional `@modelcontextprotocol/sdk` peer
 - **Vault** - per-request values tools read and generated code cannot; each call runs in its caller's async context
 - **Sub-agents** - `agentTool({ agents })` lets an agent delegate one task at a time, in parallel, or to a long-lived sub-agent, all within `maxSubAgents`; `parallel` and `pipeline` do the same from your code, and `humanTool` asks a person mid-task
+  - A long-lived sub-agent stops with the evaluation that started it when that evaluation fails, since its id went with the evaluation's variables, so it no longer holds a `maxSubAgents` slot until its idle timeout
 - **Persistence and recovery** - `MemoryStore`, and `PostgresStore` with `migrate` from `@swmansion/evoca/postgres` on your `pg` pool; `resume`, `recover` and `recoverInterrupted` finish a turn a crash or deploy cut short
   - `PostgresStore` claims an agent's id across processes for every turn, with an advisory lock on one shared connection: recovery skips a turn a live process is running, so it is safe at every instance's boot, and a turn that would overlap another process's fails with `ClaimedElsewhereError`
   - A start under an id a recovery is finishing waits for that turn, then starts with its own options
