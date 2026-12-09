@@ -54,6 +54,20 @@ describe("MemoryStore", () => {
     await expect(limiter.enforce("fresh", rules, { evals: 1 })).rejects.toThrow("maxEvals");
   });
 
+  test("a rule with maxRunningAgents alone keeps no conversation past maxConversations", async () => {
+    const store = new MemoryStore({ maxConversations: 2 });
+    const limiter = new MemoryRateLimiter({ store });
+    const rules = [
+      { identity: { user: "ada" }, policy: { windowMs: 86_400_000, maxRunningAgents: 1 } },
+    ];
+    for (let index = 0; index < 5; index++) {
+      await limiter.enforce(`finished-${index}`, rules);
+      await store.save({ agentId: `finished-${index}`, status: "idle" });
+    }
+
+    expect(await store.list(10)).toHaveLength(2);
+  });
+
   test("refuses a maxConversations below one", () => {
     expect(() => new MemoryStore({ maxConversations: 0 })).toThrow("maxConversations");
   });

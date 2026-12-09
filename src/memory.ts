@@ -14,7 +14,7 @@ import type { PersistenceFrequency, Store, StorePayload } from "./store.js";
 
 interface Row extends StorePayload {
   updatedAt: number;
-  /** The longest window of the rate-limit rules enforced on the row. */
+  /** The longest window of the rate-limit rules that counted the row. */
   countedFor?: number;
   /** When a rate limit last counted the row in. */
   countedAt?: number;
@@ -26,6 +26,9 @@ interface Table {
 }
 
 const tables = new WeakMap<MemoryStore, Table>();
+// The limits that count a row over a window. `maxRunningAgents` counts
+// only agents that are running, which eviction keeps anyway.
+const WINDOWED_LIMITS = ["maxAgents", "maxTokens", "maxEvals"] as const;
 
 /**
  * A store that keeps conversations in this process. For tests, development
@@ -35,10 +38,10 @@ const tables = new WeakMap<MemoryStore, Table>();
  * It keeps `maxConversations` (default 10 000): past that, saving one drops
  * the conversation saved longest ago whose agent is not running and that no
  * `MemoryRateLimiter` rule still counts. A conversation stays counted for
- * the longest window of the rules enforced on it, from its last write, so
- * starting conversations does not reset a limit. The store can hold more
- * than `maxConversations` only by such conversations, which the limits
- * themselves bound.
+ * the longest window of the `maxAgents`, `maxTokens` and `maxEvals` rules
+ * enforced on it, from its last write, so starting conversations does not
+ * reset a limit. The store can hold more than `maxConversations` only by
+ * such conversations, which the limits themselves bound.
  */
 export class MemoryStore implements Store {
   readonly persistenceFrequency: PersistenceFrequency;
@@ -145,11 +148,11 @@ export class MemoryRateLimiter implements RateLimiter {
       rateLimitMetadata: Object.assign({}, ...rules.map((rule) => rule.identity)),
       updatedAt: previous?.updatedAt ?? now,
     };
-    if (rules.length > 0) {
-      row.countedFor = Math.max(
-        previous?.countedFor ?? 0,
-        ...rules.map((rule) => rule.policy.windowMs),
-      );
+    const windows = rules
+      .filter(({ policy }) => WINDOWED_LIMITS.some((name) => policy[name] !== undefined))
+      .map(({ policy }) => policy.windowMs);
+    if (windows.length > 0) {
+      row.countedFor = Math.max(previous?.countedFor ?? 0, ...windows);
       row.countedAt = now;
     }
     if (rules.some((rule) => rule.policy.maxRunningAgents !== undefined)) row.status = "running";
