@@ -722,7 +722,7 @@ export class RunningAgent<Output = unknown> {
   }
 
   // A turn that ends without an answer - its caller gave up, the agent was
-  // killed, a save or the model's setup failed - is closed: the steps it
+  // killed, a save during it or the model's setup failed - is closed: the steps it
   // finished stay, a note tells the model the request was dropped, and it is
   // saved idle with what it spent. So neither the next turn's model, nor a
   // limit, nor a later resume or recovery takes it for one still under way.

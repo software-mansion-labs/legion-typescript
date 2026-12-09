@@ -26,7 +26,7 @@ The first release: a TypeScript port of [Legion](https://github.com/software-man
 - **Persistence and recovery** - `MemoryStore`, and `PostgresStore` with `migrate` from `@swmansion/evoca/postgres` on your `pg` pool; `resume`, `recover` and `recoverInterrupted` finish a turn a crash or deploy cut short
   - `MemoryStore` keeps the `maxConversations` (10,000) saved most recently, plus any a `MemoryRateLimiter` rule still counts, so starting conversations can't reset a limit
   - `PostgresStore` claims an agent's id for every model turn with an advisory lock. A turn that would overlap another process's fails with `ClaimedElsewhereError`, and recovery skips turns a live process is running, so it's safe at every instance's boot
-  - Starting an id that recovery is finishing waits for that turn first; aborting the start's `signal` gives up the wait
+  - Starting an id that a recovery in this process is finishing waits for that turn first; aborting the start's `signal` gives up the wait
   - `recoverInterrupted`'s `startOptions` maps each saved row to its agent's vault and limits; a row whose agent no module defines is skipped and logged
   - A turn that ends without an answer keeps the steps it finished and a note telling the model the request was dropped, so the next turn's model doesn't carry it out and no later save makes it recoverable again
 - **Rate limiting** - caps per user, IP or tenant on agents, tokens and evaluations per window, and on concurrent turns, with `MemoryRateLimiter` and `PostgresRateLimiter`
