@@ -81,6 +81,14 @@ export interface Configuration extends Partial<AgentConfig> {
    * this where memory is tight. Default: the CPUs, `os.availableParallelism()`.
    */
   maxConcurrentEvaluations?: number;
+  /**
+   * Of those, the evaluations one principal - the MCP server's `principal`
+   * of a call - runs at once. Its others wait for one of its own to end, so
+   * one caller cannot hold every slot while other callers' evaluations time
+   * out. Calls without a principal, as without authentication, have no cap
+   * of their own. Default: half of `maxConcurrentEvaluations`, at least 1.
+   */
+  maxEvaluationsPerPrincipal?: number;
 }
 
 export const DEFAULT_MODEL = "openai:gpt-5.6-luna";
@@ -114,6 +122,9 @@ let configuration: Configuration = {};
 export function configure(next: Configuration): void {
   if (next.maxConcurrentEvaluations !== undefined) {
     checkLimit("maxConcurrentEvaluations", next.maxConcurrentEvaluations, 1);
+  }
+  if (next.maxEvaluationsPerPrincipal !== undefined) {
+    checkLimit("maxEvaluationsPerPrincipal", next.maxEvaluationsPerPrincipal, 1);
   }
   configuration = { ...next };
 }

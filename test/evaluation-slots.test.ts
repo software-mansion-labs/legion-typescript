@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { asPrincipal } from "../src/evaluation-slots.js";
 import {
   agentTool,
   configure,
@@ -9,7 +10,7 @@ import {
   start,
 } from "../src/index.js";
 import { evalAndComplete, resultValue, scriptedModel } from "./support/scripted-model.js";
-import { sleep } from "./support/stores.js";
+import { eventually, sleep } from "./support/stores.js";
 
 const busy = { now: 0, peak: 0 };
 const Track = defineTool({
@@ -104,6 +105,48 @@ describe("maxConcurrentEvaluations", () => {
   test("must be a positive integer", () => {
     expect(() => configure({ maxConcurrentEvaluations: 0 })).toThrow(
       "expected maxConcurrentEvaluations to be a positive integer",
+    );
+  });
+});
+
+describe("maxEvaluationsPerPrincipal", () => {
+  test("a principal holds at most half the slots, and its other evaluations wait for its own", async () => {
+    configure({ maxConcurrentEvaluations: 4 });
+    const agents = await Promise.all(Array.from({ length: 6 }, () => started(TrackingAgent)));
+    let malloryDone = 0;
+    const mallory = Promise.all(
+      agents.slice(0, 4).map((agent) =>
+        asPrincipal("mallory", () => agent.eval("await Track.hold(600); return 1")).finally(() => {
+          malloryDone++;
+        }),
+      ),
+    );
+    await eventually(() => busy.now === 2);
+
+    expect((await (agents[4] as RunningAgent).eval("return 2")).status).toBe("ok");
+    expect(
+      (await asPrincipal("ada", () => (agents[5] as RunningAgent).eval("return 3"))).status,
+    ).toBe("ok");
+    expect(malloryDone).toBe(0);
+    expect((await mallory).map((result) => result.status)).toEqual(["ok", "ok", "ok", "ok"]);
+    expect(busy.peak).toBe(2);
+  });
+
+  test("is configurable, and must be a positive integer", async () => {
+    configure({ maxConcurrentEvaluations: 4, maxEvaluationsPerPrincipal: 3 });
+    const agents = await Promise.all(Array.from({ length: 4 }, () => started(TrackingAgent)));
+    const results = Promise.all(
+      agents.map((agent) =>
+        asPrincipal("mallory", () => agent.eval("await Track.hold(300); return 1")),
+      ),
+    );
+    await eventually(() => busy.now === 3);
+    await sleep(100);
+    expect(busy.now).toBe(3);
+    expect((await results).map((result) => result.status)).toEqual(["ok", "ok", "ok", "ok"]);
+
+    expect(() => configure({ maxEvaluationsPerPrincipal: 0 })).toThrow(
+      "expected maxEvaluationsPerPrincipal to be a positive integer",
     );
   });
 });

@@ -49,6 +49,27 @@ const CatalogTool = defineTool({
   functions: { price: (item: string) => ({ item, cents: item.length * 100 }) },
 });
 
+const holding = new Map<string, number>();
+const peaks = new Map<string, number>();
+const HoldTool = defineTool({
+  name: "HoldTool",
+  description: "HoldTool - holds its evaluation open.\n\n- `hold(milliseconds)`",
+  functions: {
+    hold: async (milliseconds: number) => {
+      const user = String(Vault.get("user"));
+      holding.set(user, (holding.get(user) ?? 0) + 1);
+      peaks.set(user, Math.max(peaks.get(user) ?? 0, holding.get(user) ?? 0));
+      await sleep(milliseconds);
+      holding.set(user, (holding.get(user) ?? 1) - 1);
+    },
+  },
+});
+const HoldingAgent = defineAgent({
+  name: "HoldingAgent",
+  description: "Holds its evaluation open.",
+  tools: [HoldTool],
+});
+
 const Assistant = defineAgent({
   name: "Assistant",
   description: "Sales assistant for The Mansion catalogue.",
@@ -971,6 +992,25 @@ describe("the HTTP transport", () => {
     const opened = await Promise.all(Array.from({ length: 99 }, () => post(url)));
     expect(opened.map((response) => response.status)).toEqual(Array(99).fill(200));
     expect((await post(url)).status).toBe(503);
+  });
+
+  test("one principal's calls hold at most half the evaluation slots", async () => {
+    configure({ logger: { info() {}, warn() {}, error() {} }, maxConcurrentEvaluations: 2 });
+    const ada = await serve(
+      {
+        agent: HoldingAgent,
+        authenticate: byUser,
+        session: (call) => ({ vault: { user: call.auth?.clientId } }),
+      },
+      { "x-user": "ada" },
+    );
+    const hosts = [ada, await ada.open({ "x-user": "ada" }), await ada.open({ "x-user": "grace" })];
+    const results = await Promise.all(
+      hosts.map((host) => host.call("repl", { code: "await HoldTool.hold(150); return 1" })),
+    );
+
+    expect(results.map((result) => result.isError)).toEqual([false, false, false]);
+    expect(Object.fromEntries(peaks)).toEqual({ ada: 1, grace: 1 });
   });
 
   test("a session answers only the principal that opened it", async () => {

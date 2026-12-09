@@ -17,6 +17,7 @@ import {
 import type { Agent } from "../agent.js";
 import { lookup, start } from "../api.js";
 import { currentConfiguration, logger, resolveConfig } from "../config.js";
+import { asPrincipal } from "../evaluation-slots.js";
 import { toolHelp, toolIndex } from "../help.js";
 import { systemPrompt } from "../prompt.js";
 import {
@@ -114,10 +115,11 @@ export interface McpServerOptions {
   maxSessions?: number;
   maxSessionsPerPrincipal?: number;
   /**
-   * Who a request comes from, for `maxSessionsPerPrincipal`. A session
-   * belongs to the principal that opened it: a request from another one is
-   * answered as if the session did not exist. Default: the token that
-   * `authenticate` or a middleware reported, and no principal without one.
+   * Who a request comes from, for `maxSessionsPerPrincipal` and the
+   * process's `maxEvaluationsPerPrincipal`. A session belongs to the
+   * principal that opened it: a request from another one is answered as if
+   * the session did not exist. Default: the token that `authenticate` or a
+   * middleware reported, and no principal without one.
    */
   principal?: (auth: AuthInfo | undefined) => string | undefined;
 }
@@ -495,15 +497,18 @@ export class McpServer {
       { agent: this.#agent.name, agentId: resolved.id, sessionId: call.sessionId, code },
       async () => {
         let error: string;
+        const principal = (this.#options.principal ?? defaultPrincipal)(call.auth);
         try {
-          const result = await resolved.eval(code, {
-            vault,
-            requireAgent: this.#agent,
-            requireSandbox: javascriptSandbox,
-            excludeTools: this.#excluded,
-            timeout: this.requestTimeout,
-            signal,
-          });
+          const result = await asPrincipal(principal, () =>
+            resolved.eval(code, {
+              vault,
+              requireAgent: this.#agent,
+              requireSandbox: javascriptSandbox,
+              excludeTools: this.#excluded,
+              timeout: this.requestTimeout,
+              signal,
+            }),
+          );
           if (result.status === "ok") return [toolText(result.text), { success: true }];
           error = result.status === "error" ? result.text : rateLimited(result.violations);
         } catch (failure) {

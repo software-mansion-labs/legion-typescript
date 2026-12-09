@@ -12,6 +12,7 @@ The first release: a TypeScript port of [Legion](https://github.com/software-man
   - Any [AI SDK](https://ai-sdk.dev) model: a `provider:model` string, a model object, or a function
 - **Sandbox** - code runs in QuickJS compiled to WebAssembly, each evaluation in a fresh VM on its own worker thread, with time and memory limits; tools are the only way out
   - `maxConcurrentEvaluations` caps the evaluations a process runs at once (default: one per CPU)
+  - `maxEvaluationsPerPrincipal` caps the ones an MCP caller runs at once (default: half of them, at least 1); calls without a principal have no cap of their own
   - An evaluation keeps at most 32 tool calls in flight, and one call's arguments may take 10,000,000 characters as JSON
 - **MCP server** - `createMcpServer` from `@swmansion/evoca/mcp` serves an agent to Claude Code, Cursor and other MCP hosts as `repl` and `help` tools, over stdio or Streamable HTTP
   - `authenticate`, `allowedOrigins`, and a `session` callback choosing the agent, vault and rate limits per call
