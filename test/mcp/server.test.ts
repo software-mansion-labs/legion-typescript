@@ -22,7 +22,7 @@ import {
 } from "../../src/index.js";
 import { createMcpServer, type McpServer, type McpServerOptions } from "../../src/mcp/index.js";
 import { resultText, returns, scriptedModel } from "../support/scripted-model.js";
-import { eventually, RecordingStore, sleep, uniqueId } from "../support/stores.js";
+import { ClaimingStore, eventually, RecordingStore, sleep, uniqueId } from "../support/stores.js";
 import { MathAgent, MathTool, NoToolAgent, SlowTool, VaultTool } from "../support/tools.js";
 
 const warnings: string[] = [];
@@ -442,6 +442,19 @@ describe("a named agent started elsewhere", () => {
     expect(await host.call("repl", { code: "return x" })).toEqual({
       isError: true,
       text: "This session's agent id holds a conversation of MathAgent, not Assistant",
+    });
+    expect(lookup(agentId)).toBeUndefined();
+  });
+
+  test("whose turn another process is running is answered with a tool error", async () => {
+    const store = new ClaimingStore();
+    const agentId = uniqueId("claimed");
+    store.heldElsewhere.add(agentId);
+
+    const host = await serve({ session: () => ({ agentId, store }) });
+    expect(await host.call("repl", { code: "return 1" })).toEqual({
+      isError: true,
+      text: "Another process is running a turn of this session's conversation, so its agent could not start here; send the call again once that turn is over.",
     });
     expect(lookup(agentId)).toBeUndefined();
   });

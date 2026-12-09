@@ -23,6 +23,7 @@ import { systemPrompt } from "../prompt.js";
 import {
   AgentAlreadyStartedError,
   AgentMismatchError,
+  ClaimedElsewhereError,
   RateLimitedError,
   type RunningAgent,
   type StartOptions,
@@ -580,6 +581,9 @@ export class McpServer {
       if (error instanceof RateLimitedError) return rateLimited(error.violations);
       if (error instanceof AgentMismatchError) {
         return `This session's agent id holds a conversation of ${error.stored}, not ${this.#agent.name}`;
+      }
+      if (error instanceof ClaimedElsewhereError) {
+        return "Another process is running a turn of this session's conversation, so its agent could not start here; send the call again once that turn is over.";
       }
       throw error;
     }
