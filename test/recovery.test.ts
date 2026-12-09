@@ -689,6 +689,27 @@ describe("recoverInterrupted", () => {
     expect(script.told).toEqual(["Code executed successfully.", "are you there?"]);
   });
 
+  test("a start that waits for a recovery gives up when its signal aborts", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const agentId = await interrupted(store);
+    let release = () => {};
+    script = scriptedModel([
+      () => new Promise((resolve) => (release = () => resolve(returns("finished")))),
+    ]);
+
+    const recovering = recover(agentId, { store });
+    await eventually(() => script.requests.length === 1);
+    const controller = new AbortController();
+    const starting = start(RecoverableAgent, { store, agentId, signal: controller.signal });
+    await sleep(20);
+    controller.abort(new Error("the request ended"));
+
+    await expect(starting).rejects.toThrow("the request ended");
+    expect(liveAgent(agentId)?.recovering).toBe(true);
+    release();
+    expect(await recovering).toBe("recovered");
+  });
+
   test("giving up on a recovery stops its agent and leaves the turn to a later one", async () => {
     const store = new ClaimingStore({ persistenceFrequency: "step" });
     const agentId = await interrupted(store);

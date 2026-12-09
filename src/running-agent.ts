@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { abortable } from "./abort.js";
 import type { Agent } from "./agent.js";
 import {
   type AgentConfig,
@@ -297,7 +298,9 @@ export class RunningAgent<Output = unknown> {
   ): Promise<{ running: RunningAgent<Output>; continued: Promise<void> | undefined }> {
     // A start under an id a recovery is finishing waits for that turn, and
     // reads what it saved.
-    if (mode !== "recover" && options.agentId !== undefined) await recoveryOver(options.agentId);
+    if (mode !== "recover" && options.agentId !== undefined) {
+      await recoveryOver(options.agentId, options.signal);
+    }
     const running = new RunningAgent(agent, options, mode);
 
     let interrupted: ExecutorState | null | undefined;
@@ -1020,9 +1023,9 @@ function shifted(entry: UsageEntry, dropped: number): UsageEntry {
   return { ...entry, messageIndex: messageIndex < 0 ? null : messageIndex };
 }
 
-async function recoveryOver(agentId: string): Promise<void> {
+async function recoveryOver(agentId: string, signal: AbortSignal | undefined): Promise<void> {
   for (let live = liveAgent(agentId); live?.recovering; live = liveAgent(agentId)) {
-    await live.stopped;
+    await abortable(live.stopped, signal);
   }
 }
 

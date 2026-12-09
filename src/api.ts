@@ -100,7 +100,8 @@ export function lookup(agentId: string): RunningAgent | undefined {
  * nothing after it. A turn its caller gave up on, or that was killed, was
  * saved as over and is not run again. While a recovery in this process
  * finishes a turn of the conversation, it waits for that turn and then
- * starts a new agent with these options. Throws `ClaimedElsewhereError`
+ * starts a new agent with these options, and rejects with the reason of
+ * `signal` if it aborts first. Throws `ClaimedElsewhereError`
  * while another process runs a turn of it. Returns `undefined` when the
  * store has no conversation of a defined agent under that id, and warns
  * when the conversation names an agent no module imported so far defines.
