@@ -107,20 +107,22 @@ createMcpServer({
   version: "1.0.0",
   // Return who is calling, or undefined to answer 401.
   authenticate: (request) => verifyBearerToken(request.headers.authorization),
+  // Who owns a session: the user, so their sessions outlive a token refresh.
+  principal: (auth) => auth?.extra?.userId as string | undefined,
   // Which agent the call belongs to, and what its tools read from the Vault.
-  session: (call) => ({
-    agentId: `mcp:user:${call.auth?.extra?.userId}`,
-    store,
-    vault: { currentUser: call.auth?.extra?.user },
-  }),
+  session: (call) => {
+    const userId = call.auth?.extra?.userId;
+    if (userId === undefined) throw new Error("the token names no user");
+    return { agentId: `mcp:user:${userId}`, store, vault: { currentUser: call.auth?.extra?.user } };
+  },
 });
 ```
 
-Key `agentId` on the user, not on `call.auth.clientId`: that's the MCP client app, which all its users share. Calls under one `agentId` run in one agent and share its variables.
+Key `agentId` on the user, not on `call.auth.clientId`: that's the MCP client app, which all its users share. Calls under one `agentId` run in one agent and share its variables, so refuse a call that names no user rather than let it share an agent with every other such call.
 
 Without `session`, every MCP session gets an anonymous agent of its own that stops with the session. For a stdio server, pass the SDK's `StdioServerTransport` to `mcp.connect()`.
 
-A session answers only the caller that opened it, by its token unless `principal` says otherwise, and the server keeps at most `maxSessions` (100) open, `maxSessionsPerPrincipal` (20) per caller. An MCP agent keeps the last 40 messages of its conversation, since the client's model has its own, and 1 MB of variables unless its `maxBindingsBytes` says otherwise.
+A session answers only the caller that opened it, by its token unless `principal` says otherwise. Keyed on the token, a session ends with a token refresh, and an anonymous agent's variables with it. The server keeps at most `maxSessions` (100) sessions open, `maxSessionsPerPrincipal` (20) per caller. An MCP agent keeps the last 40 messages of its conversation, since the client's model has its own, and 1 MB of variables unless its `maxBindingsBytes` says otherwise.
 
 ## Features
 

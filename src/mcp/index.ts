@@ -67,7 +67,8 @@ export interface McpServerOptions {
    * Decides which agent a call belongs to. Runs for every call. With an
    * `agentId`, the call runs in that agent, started on demand and found
    * again on every later call, whatever MCP session it comes from; it needs
-   * a store. Derive a stable id from `call.auth`, never from the session id.
+   * a store. Derive a stable id from `call.auth`, never from the session id,
+   * and throw to refuse a call whose auth names nobody.
    *
    * The default, `{}`, gives every MCP session an anonymous agent of its
    * own, started on its first call and stopped with the session.

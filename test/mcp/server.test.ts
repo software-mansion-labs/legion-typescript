@@ -1044,6 +1044,25 @@ describe("the HTTP transport", () => {
     expect((await list("ada")).status).toBe(200);
   });
 
+  test("a session that throws refuses the call, and starts no agent", async () => {
+    const host = await serve(
+      {
+        authenticate: byUser,
+        principal: (auth) => auth?.extra?.userId as string | undefined,
+        session: (call) => {
+          const userId = call.auth?.extra?.userId;
+          if (userId === undefined) throw new Error("the token names no user");
+          return { agentId: `mcp:user:${userId}`, store: new MemoryStore() };
+        },
+      },
+      { "x-user": "ada" },
+    );
+    await expect(host.call("repl", { code: "return 1" })).rejects.toThrow(
+      "the token names no user",
+    );
+    expect(lookup("mcp:user:undefined")).toBeUndefined();
+  });
+
   test("tools read what session put in the vault, through the real transport", async () => {
     const host = await serve(
       {
