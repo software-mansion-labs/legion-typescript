@@ -28,8 +28,8 @@ const WriterAgent = echoing("WriterAgent");
 const StuckAgent = defineAgent({
   name: "StuckAgent",
   description: "Never gets anywhere.",
-  maxIterations: 0,
-  model: async () => ({ object: returns("unreachable") }),
+  maxIterations: 1,
+  model: async () => ({ object: evalAndContinue("1") }),
 });
 
 describe("parallel", () => {

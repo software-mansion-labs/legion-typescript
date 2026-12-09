@@ -159,15 +159,17 @@ describe("resolveConfig", () => {
       );
     }
     // An unset environment variable read with Number() is NaN, which once made
-    // a turn ask the model without end.
-    for (const key of ["maxIterations", "maxRetries"] as const) {
-      for (const value of [Number.NaN, -1, 1.5, "3"]) {
-        expect(() => resolveConfig({ [key]: value as never })).toThrow(
-          new RegExp(`expected ${key} to be a non-negative integer or Infinity`),
-        );
-      }
-      expect(resolveConfig({ [key]: 0 })[key]).toBe(0);
+    // a turn ask the model without end, and an empty one is 0.
+    for (const value of [Number.NaN, 0, -1, 1.5, "3"]) {
+      expect(() => resolveConfig({ maxIterations: value as never })).toThrow(
+        /expected maxIterations to be a positive integer or Infinity/,
+      );
+      if (value === 0) continue;
+      expect(() => resolveConfig({ maxRetries: value as never })).toThrow(
+        /expected maxRetries to be a non-negative integer or Infinity/,
+      );
     }
+    expect(resolveConfig({ maxRetries: 0 }).maxRetries).toBe(0);
     expect(() => resolveConfig({ maxSubAgents: -1 })).toThrow(
       /expected maxSubAgents to be a non-negative integer/,
     );
