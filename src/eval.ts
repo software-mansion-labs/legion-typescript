@@ -86,24 +86,28 @@ export function runEval(run: EvalRun): Promise<EvalOutcome> {
 
     let outcome: EvalOutcome | undefined;
     try {
-      outcome = await inEvaluationSlot(run.signal, config.sandboxTimeout, (timeout) =>
-        runInScope(
-          {
-            values: scope.values,
-            agent: scope.agent && { ...scope.agent, currentAction: run.action },
-            signal: evaluation.signal,
-          },
-          () =>
-            sandbox.execute({
-              code,
-              tools,
-              references: tools.flatMap((tool) => tool.references),
-              bindings: run.bindings,
-              timeout,
-              maxMemory: config.sandboxMaxMemory,
-              signal: run.signal,
-            }),
-        ),
+      outcome = await inEvaluationSlot(
+        run.signal,
+        config.sandboxTimeout,
+        (timeout) =>
+          runInScope(
+            {
+              values: scope.values,
+              agent: scope.agent && { ...scope.agent, currentAction: run.action },
+              signal: evaluation.signal,
+            },
+            () =>
+              sandbox.execute({
+                code,
+                tools,
+                references: tools.flatMap((tool) => tool.references),
+                bindings: run.bindings,
+                timeout,
+                maxMemory: config.sandboxMaxMemory,
+                signal: run.signal,
+              }),
+          ),
+        scope.agent,
       );
     } finally {
       run.signal?.removeEventListener("abort", stop);

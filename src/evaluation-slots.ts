@@ -17,6 +17,9 @@ const takenBy = new Map<string, number>();
 const waiting: Waiter[] = [];
 const heldSlot = new AsyncLocalStorage<Slot>();
 const callerPrincipal = new AsyncLocalStorage<string | undefined>();
+// The slot of each agent's evaluation under way, by agent id. An agent
+// evaluates one request at a time, so it has at most one.
+const slotOfAgent = new Map<string, Slot>();
 
 /**
  * Runs `work` for `principal`: the evaluations it starts, queued ones
@@ -33,16 +36,23 @@ export function asPrincipal<Result>(principal: string | undefined, work: () => R
  * the milliseconds of `timeout` the wait left. Resolves to `undefined` when no slot frees up within `timeout`,
  * and rejects with the signal's reason when `signal` aborts first.
  *
- * Work started by a tool of an evaluation that still holds its slot, such as
- * a sub-agent's evaluation, runs on that slot: waiting for another would
- * deadlock once every slot's code waits on a sub-agent.
+ * Work started by a tool of an evaluation that still holds its slot runs on
+ * that slot, and so does an evaluation of `agent` while its parent agent's
+ * evaluation holds one, even when what started it is over, as for a
+ * long-lived sub-agent: waiting for another slot would deadlock once every
+ * slot's code waits on a sub-agent. So one slot can carry an evaluation and
+ * those of its descendants.
  */
 export async function inEvaluationSlot<Result>(
   signal: AbortSignal | undefined,
   timeout: number,
   work: (remaining: number) => Promise<Result>,
+  agent?: { readonly agentId: string; readonly parentAgentId: string | undefined },
 ): Promise<Result | undefined> {
-  if (heldSlot.getStore()?.held) return work(timeout);
+  const parentSlot =
+    agent?.parentAgentId === undefined ? undefined : slotOfAgent.get(agent.parentAgentId);
+  const shared = [heldSlot.getStore(), parentSlot].find((slot) => slot?.held);
+  if (shared) return onSlot(shared, agent?.agentId, () => work(timeout));
 
   const principal = callerPrincipal.getStore();
   const waitStarted = Date.now();
@@ -50,7 +60,7 @@ export async function inEvaluationSlot<Result>(
   if (!slot) return undefined;
   const remaining = slot.waited ? timeout - (Date.now() - waitStarted) : timeout;
   try {
-    return await heldSlot.run(slot, () => work(remaining));
+    return await onSlot(slot, agent?.agentId, () => work(remaining));
   } finally {
     slot.held = false;
     taken--;
@@ -60,6 +70,19 @@ export async function inEvaluationSlot<Result>(
       else takenBy.set(principal, left);
     }
     wakeWaiting();
+  }
+}
+
+async function onSlot<Result>(
+  slot: Slot,
+  agentId: string | undefined,
+  work: () => Promise<Result>,
+): Promise<Result> {
+  if (agentId !== undefined) slotOfAgent.set(agentId, slot);
+  try {
+    return await heldSlot.run(slot, work);
+  } finally {
+    if (agentId !== undefined && slotOfAgent.get(agentId) === slot) slotOfAgent.delete(agentId);
   }
 }
 

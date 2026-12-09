@@ -9,7 +9,12 @@ import {
   type RunningAgent,
   start,
 } from "../src/index.js";
-import { evalAndComplete, resultValue, scriptedModel } from "./support/scripted-model.js";
+import {
+  evalAndComplete,
+  evalAndContinue,
+  resultValue,
+  scriptedModel,
+} from "./support/scripted-model.js";
 import { eventually, sleep } from "./support/stores.js";
 
 const busy = { now: 0, peak: 0 };
@@ -100,6 +105,43 @@ describe("maxConcurrentEvaluations", () => {
     const agent = await started(NestingAgent);
     const text = textOf(await agent.eval('return AgentTool.call(NestedChildAgent, "go")'));
     expect(resultValue(text)).toEqual({ status: "ok", result: 2 });
+  });
+
+  test("a long-lived sub-agent's evaluation runs on the slot of its parent's evaluation under way", async () => {
+    configure({ maxConcurrentEvaluations: 1 });
+    // Its first task takes two evaluations, the first of them waiting on a
+    // tool, so the parent's next evaluation asks for the slot in between.
+    const LongLivedChildAgent = defineAgent({
+      name: "LongLivedChildAgent",
+      description: "Works in steps.",
+      tools: [Track],
+      sandboxTimeout: 2_000,
+      model: async (request) => {
+        const last = request.messages.at(-1);
+        if (last?.content === "first task") {
+          return { object: evalAndContinue("await Track.hold(200); return 1") };
+        }
+        if (last?.type === "eval_result" && request.messages.at(-3)?.content === "first task") {
+          return { object: evalAndComplete("return 'first done'") };
+        }
+        return { object: evalAndComplete("return 'second done'") };
+      },
+    });
+    const ParentAgent = defineAgent({
+      name: "LongLivedParentAgent",
+      description: "Delegates to a long-lived sub-agent.",
+      tools: [agentTool({ agents: [LongLivedChildAgent] })],
+      bindingScope: "conversation",
+      sandboxTimeout: 2_000,
+    });
+    const parent = await started(ParentAgent);
+    await parent.eval('child = (await AgentTool.start(LongLivedChildAgent, "first task")).id');
+    await eventually(() => busy.now === 1);
+
+    const startedAt = Date.now();
+    const text = textOf(await parent.eval('return AgentTool.call(child, "second task")'));
+    expect(resultValue(text)).toEqual({ status: "ok", result: "second done" });
+    expect(Date.now() - startedAt).toBeLessThan(1_500);
   });
 
   test("must be a positive integer", () => {
