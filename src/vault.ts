@@ -65,11 +65,13 @@ function lookup(key: string): { found: boolean; value: unknown } {
 /**
  * Per-request values that tools can read and generated code cannot.
  *
- * Values live in the async context: everything started inside `Vault.run` -
- * agents, their evaluations, sub-agents, parallel runs - reads the same ones,
- * and concurrent requests never see each other's. Generated code runs in a
- * sandbox with no access to it, so it cannot act as someone else or read a
- * credential kept here.
+ * Values live in the async context: a run inside `Vault.run` - `execute`,
+ * its evaluations, sub-agents, parallel runs - reads the same ones, and
+ * concurrent requests never see each other's. A started agent outlives the
+ * request that started it, so each of its calls reads the values of the
+ * context the call was made in, under the agent's own `vault` and with the
+ * call's `vault` on top. Generated code runs in a sandbox with no access to
+ * it, so it cannot act as someone else or read a credential kept here.
  *
  * Inside an agent, `"agentId"` and `"parentAgentId"` are answered by Evoca.
  */

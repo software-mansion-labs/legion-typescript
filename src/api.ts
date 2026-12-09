@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { type Agent, definedAgent } from "./agent.js";
 import { currentConfiguration, logger } from "./config.js";
 import { inspect, isWellFormedText } from "./messages.js";
@@ -88,8 +89,9 @@ export function lookup(agentId: string): RunningAgent | undefined {
  * Brings a saved conversation back as a running agent.
  *
  * Returns the live agent when one already owns `agentId`, and throws when
- * `vault` differs from the one it was started with: its calls take vault
- * values of their own, with `call`'s `vault` option. Otherwise starts
+ * `vault` holds other values than the ones it was started with, compared
+ * deeply: its calls take vault values of their own, with `call`'s `vault`
+ * option. Otherwise starts
  * the agent the conversation belongs to - found by the name it was defined
  * under - and, when its process stopped mid-turn, finishes that turn in the
  * background: from a saved checkpoint when one exists, or from a prompt with
@@ -101,7 +103,10 @@ export function lookup(agentId: string): RunningAgent | undefined {
  * store has no conversation of a defined agent under that id, and warns
  * when the conversation names an agent no module imported so far defines.
  *
- * Rate-limit rules and vault values are not saved, so pass them again.
+ * Rate-limit rules are not saved, so pass them again. A `vault` given here,
+ * as one given to `start`, stays with the agent for every later call and
+ * wins over the values of a caller's `Vault.run`. Pass per-request values,
+ * such as the signed-in user, to each call instead: `call(message, { vault })`.
  */
 export async function resume(
   agentId: string,
@@ -141,12 +146,7 @@ function withVault(
   vault: Readonly<Record<string, unknown>> | undefined,
 ): RunningAgent {
   if (vault === undefined) return live;
-  const own = live.vault;
-  const keys = Object.keys(withoutReservedKeys(vault));
-  const same =
-    keys.length === Object.keys(own).length &&
-    keys.every((key) => Object.hasOwn(own, key) && Object.is(own[key], vault[key]));
-  if (!same) {
+  if (!isDeepStrictEqual(withoutReservedKeys(vault), live.vault)) {
     throw new TypeError(
       `the agent running under ${JSON.stringify(live.id)} was started with other vault values; ` +
         "pass this caller's values to each call with its vault option",

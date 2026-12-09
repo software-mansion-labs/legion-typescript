@@ -172,16 +172,19 @@ describe("the vault reaches tools wherever the agent runs", () => {
     }
   });
 
-  test("resume of a live agent refuses vault values other than the ones it started with", async () => {
+  test("resume of a live agent takes equal vault values, in new objects, and refuses others", async () => {
     const store = new MemoryStore();
     const agentId = uniqueId("ticket");
-    const live = await start(VaultAgent, { agentId, store, vault: { currentUser: "ada" } });
+    const ada = () => ({ id: 1, name: "ada", roles: ["admin"] });
+    const live = await start(VaultAgent, { agentId, store, vault: { currentUser: ada() } });
     try {
-      expect(await resume(agentId, { store, vault: { currentUser: "ada" } })).toBe(live);
+      expect(await resume(agentId, { store, vault: { currentUser: ada() } })).toBe(live);
       expect(await resume(agentId, { store })).toBe(live);
-      await expect(resume(agentId, { store, vault: { currentUser: "bob" } })).rejects.toThrow(
-        "was started with other vault values",
-      );
+      for (const other of [{ ...ada(), id: 2 }, { ...ada(), roles: ["admin", "owner"] }, "ada"]) {
+        await expect(resume(agentId, { store, vault: { currentUser: other } })).rejects.toThrow(
+          "was started with other vault values",
+        );
+      }
     } finally {
       await live.stop();
     }
