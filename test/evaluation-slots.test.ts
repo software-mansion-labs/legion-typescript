@@ -144,6 +144,72 @@ describe("maxConcurrentEvaluations", () => {
     expect(Date.now() - startedAt).toBeLessThan(1_500);
   });
 
+  test("a sub-agent's evaluation queued behind its parent's evaluation runs on the slot the parent gets", async () => {
+    configure({ maxConcurrentEvaluations: 1 });
+    let ask = () => {};
+    const QueuedChildAgent = defineAgent({
+      name: "QueuedChildAgent",
+      description: "Evaluates when told to.",
+      sandboxTimeout: 2_000,
+      model: async (request) => {
+        if (request.messages.at(-1)?.content === "first task") {
+          await new Promise<void>((resolve) => {
+            ask = resolve;
+          });
+          return { object: evalAndComplete("return 'first done'") };
+        }
+        return { object: evalAndComplete("return 'second done'") };
+      },
+    });
+    const ParentAgent = defineAgent({
+      name: "QueuedParentAgent",
+      description: "Delegates to a long-lived sub-agent.",
+      tools: [agentTool({ agents: [QueuedChildAgent] })],
+      bindingScope: "conversation",
+      sandboxTimeout: 2_000,
+    });
+    const parent = await started(ParentAgent);
+    const holder = await started(TrackingAgent);
+    await parent.eval('child = (await AgentTool.start(QueuedChildAgent, "first task")).id');
+    const holding = holder.eval("await Track.hold(300); return 1");
+    await eventually(() => busy.now === 1);
+
+    const startedAt = Date.now();
+    const second = parent.eval('return AgentTool.call(child, "second task")');
+    await sleep(50);
+    ask();
+
+    expect(resultValue(textOf(await second))).toEqual({ status: "ok", result: "second done" });
+    expect(Date.now() - startedAt).toBeLessThan(1_500);
+    expect((await holding).status).toBe("ok");
+  });
+
+  test("a slot stays taken until the last evaluation on it ends", async () => {
+    configure({ maxConcurrentEvaluations: 1 });
+    const Gate = defineTool({
+      name: "Gate",
+      description: "whenHolding()",
+      functions: { whenHolding: () => eventually(() => busy.now === 1) },
+    });
+    const HoldingChildAgent = defineAgent({
+      name: "HoldingChildAgent",
+      description: "Holds its evaluation open.",
+      tools: [Track],
+      model: scriptedModel([evalAndComplete("await Track.hold(300); return 'held'")]),
+    });
+    const ParentAgent = defineAgent({
+      name: "OutlivedParentAgent",
+      description: "Starts a sub-agent and returns while it evaluates.",
+      tools: [agentTool({ agents: [HoldingChildAgent] }), Gate],
+    });
+    const parent = await started(ParentAgent);
+    const other = await started(TrackingAgent);
+    await parent.eval('await AgentTool.start(HoldingChildAgent, "hold"); await Gate.whenHolding()');
+
+    expect((await other.eval("await Track.hold(10); return 2")).status).toBe("ok");
+    expect(busy.peak).toBe(1);
+  });
+
   test("must be a positive integer", () => {
     expect(() => configure({ maxConcurrentEvaluations: 0 })).toThrow(
       "expected maxConcurrentEvaluations to be a positive integer",

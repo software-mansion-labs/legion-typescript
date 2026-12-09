@@ -78,10 +78,11 @@ export interface Configuration extends Partial<AgentConfig> {
    * Evaluations the process runs at once. Others wait for a slot, and the
    * wait counts against their `sandboxTimeout`. Each one can hold
    * `sandboxMaxMemory` in its guest and twice that in its worker, and the
-   * evaluations of the sub-agents it waits on run on its slot: up to
-   * 1 + `maxSubAgents` + `maxSubAgents`^2 sandboxes a slot when sub-agents
-   * delegate in turn. So lower this where memory is tight. Default: the
-   * CPUs, `os.availableParallelism()`.
+   * evaluations its sub-agents run meanwhile share its slot, which stays
+   * taken until the last of them ends: up to 1 + `maxSubAgents` +
+   * `maxSubAgents`^2 sandboxes a slot when sub-agents delegate in turn. So
+   * lower this where memory is tight. Default: the CPUs,
+   * `os.availableParallelism()`.
    */
   maxConcurrentEvaluations?: number;
   /**

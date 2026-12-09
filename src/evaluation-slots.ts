@@ -3,13 +3,14 @@ import { availableParallelism } from "node:os";
 import { currentConfiguration } from "./config.js";
 
 interface Slot {
-  held: boolean;
-  waited: boolean;
+  evaluations: number;
+  principal: string | undefined;
 }
 
 interface Waiter {
   principal: string | undefined;
-  wake: () => void;
+  parentAgentId: string | undefined;
+  wake: (slot: Slot) => void;
 }
 
 let taken = 0;
@@ -36,12 +37,13 @@ export function asPrincipal<Result>(principal: string | undefined, work: () => R
  * the milliseconds of `timeout` the wait left. Resolves to `undefined` when no slot frees up within `timeout`,
  * and rejects with the signal's reason when `signal` aborts first.
  *
- * Work started by a tool of an evaluation that still holds its slot runs on
- * that slot, and so does an evaluation of `agent` while its parent agent's
- * evaluation holds one, even when what started it is over, as for a
- * long-lived sub-agent: waiting for another slot would deadlock once every
- * slot's code waits on a sub-agent. So one slot can carry an evaluation and
- * those of its descendants.
+ * Work started by a tool of an evaluation runs on that evaluation's slot
+ * while the slot is taken, and an evaluation of `agent` runs on the slot of
+ * its parent agent's evaluation, under way or queued ahead of it, even when
+ * what started it is over, as for a long-lived sub-agent: waiting for
+ * another slot would deadlock once every slot's code waits on a sub-agent.
+ * So one slot can carry an evaluation and those of its descendants, and it
+ * frees up when the last of them ends.
  */
 export async function inEvaluationSlot<Result>(
   signal: AbortSignal | undefined,
@@ -51,38 +53,44 @@ export async function inEvaluationSlot<Result>(
 ): Promise<Result | undefined> {
   const parentSlot =
     agent?.parentAgentId === undefined ? undefined : slotOfAgent.get(agent.parentAgentId);
-  const shared = [heldSlot.getStore(), parentSlot].find((slot) => slot?.held);
-  if (shared) return onSlot(shared, agent?.agentId, () => work(timeout));
-
-  const principal = callerPrincipal.getStore();
-  const waitStarted = Date.now();
-  const slot = await take(principal, signal, timeout);
-  if (!slot) return undefined;
-  const remaining = slot.waited ? timeout - (Date.now() - waitStarted) : timeout;
-  try {
-    return await onSlot(slot, agent?.agentId, () => work(remaining));
-  } finally {
-    slot.held = false;
-    taken--;
-    if (principal !== undefined) {
-      const left = (takenBy.get(principal) ?? 1) - 1;
-      if (left === 0) takenBy.delete(principal);
-      else takenBy.set(principal, left);
-    }
-    wakeWaiting();
+  const shared = [heldSlot.getStore(), parentSlot].find(
+    (slot) => slot !== undefined && slot.evaluations > 0,
+  );
+  if (shared) {
+    shared.evaluations++;
+    return onSlot(shared, agent?.agentId, () => work(timeout));
   }
+
+  signal?.throwIfAborted();
+  const principal = callerPrincipal.getStore();
+  if (free(principal) && !waiting.some((waiter) => free(waiter.principal))) {
+    return onSlot(grant(principal), agent?.agentId, () => work(timeout));
+  }
+  const waitStarted = Date.now();
+  const slot = await waitForSlot(principal, agent?.parentAgentId, signal, timeout);
+  if (!slot) return undefined;
+  return onSlot(slot, agent?.agentId, () => work(timeout - (Date.now() - waitStarted)));
 }
 
+// `slot` already counts `work`, and is freed once no evaluation on it is left.
 async function onSlot<Result>(
   slot: Slot,
   agentId: string | undefined,
   work: () => Promise<Result>,
 ): Promise<Result> {
-  if (agentId !== undefined) slotOfAgent.set(agentId, slot);
+  if (agentId !== undefined) {
+    slotOfAgent.set(agentId, slot);
+    for (const child of waiting.filter((waiter) => waiter.parentAgentId === agentId)) {
+      slot.evaluations++;
+      child.wake(slot);
+    }
+  }
   try {
     return await heldSlot.run(slot, work);
   } finally {
     if (agentId !== undefined && slotOfAgent.get(agentId) === slot) slotOfAgent.delete(agentId);
+    slot.evaluations--;
+    if (slot.evaluations === 0) release(slot);
   }
 }
 
@@ -98,22 +106,28 @@ function free(principal: string | undefined): boolean {
   return (takenBy.get(principal) ?? 0) < own;
 }
 
-function grant(principal: string | undefined): void {
+function grant(principal: string | undefined): Slot {
   taken++;
   if (principal !== undefined) takenBy.set(principal, (takenBy.get(principal) ?? 0) + 1);
+  return { evaluations: 1, principal };
 }
 
-function take(
+function release(slot: Slot): void {
+  taken--;
+  if (slot.principal !== undefined) {
+    const left = (takenBy.get(slot.principal) ?? 1) - 1;
+    if (left === 0) takenBy.delete(slot.principal);
+    else takenBy.set(slot.principal, left);
+  }
+  wakeWaiting();
+}
+
+function waitForSlot(
   principal: string | undefined,
+  parentAgentId: string | undefined,
   signal: AbortSignal | undefined,
   timeout: number,
 ): Promise<Slot | undefined> {
-  signal?.throwIfAborted();
-  if (free(principal) && !waiting.some((waiter) => free(waiter.principal))) {
-    grant(principal);
-    return Promise.resolve({ held: true, waited: false });
-  }
-
   return new Promise((resolve, reject) => {
     const leave = () => {
       const index = waiting.indexOf(waiter);
@@ -123,10 +137,10 @@ function take(
     };
     const waiter: Waiter = {
       principal,
-      wake: () => {
+      parentAgentId,
+      wake: (slot) => {
         leave();
-        grant(principal);
-        resolve({ held: true, waited: true });
+        resolve(slot);
       },
     };
     const onAbort = () => {
@@ -150,6 +164,6 @@ function wakeWaiting(): void {
     next;
     next = waiting.find((waiter) => free(waiter.principal))
   ) {
-    next.wake();
+    next.wake(grant(next.principal));
   }
 }
