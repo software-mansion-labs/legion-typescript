@@ -64,7 +64,7 @@ export class Agent<Output = string> {
   /** Carries the result type; never set. */
   declare readonly output?: Output;
 
-  /** @internal Use `defineAgent`. */
+  /** Use `defineAgent`. */
   constructor(definition: AgentDefinition) {
     const { name, description, tools, systemPrompt, outputSchema, actionTypes, ...settings } =
       definition;

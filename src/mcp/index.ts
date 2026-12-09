@@ -175,7 +175,7 @@ export class McpServer {
   readonly #connections = new Set<Server>();
   #warnedOpen = false;
 
-  /** @internal Use `createMcpServer`. */
+  /** Use `createMcpServer`. */
   constructor(options: McpServerOptions) {
     const agent = options.agent;
     const config = resolveConfig(agent.config);

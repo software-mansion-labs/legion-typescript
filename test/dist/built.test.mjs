@@ -244,3 +244,40 @@ describe("the sandbox from dist", () => {
     assert.equal(typeof (await import("@swmansion/evoca/postgres")).PostgresStore, "function");
   });
 });
+
+describe("the typings", () => {
+  test("show the constructors' parameters, so a class made without them does not type-check", async () => {
+    const consumer = join(work, "typings", "consumer.ts");
+    await mkdir(dirname(consumer), { recursive: true });
+    await writeFile(
+      consumer,
+      [
+        'import { Agent, Tool } from "@swmansion/evoca";',
+        'import { McpServer } from "@swmansion/evoca/mcp";',
+        "// @ts-expect-error",
+        "new Agent();",
+        "// @ts-expect-error",
+        "new Tool();",
+        "// @ts-expect-error",
+        "new McpServer();",
+      ].join("\n"),
+    );
+    await run(
+      binary("tsc"),
+      [
+        consumer,
+        "--noEmit",
+        "--strict",
+        "--module",
+        "nodenext",
+        "--target",
+        "es2023",
+        "--skipLibCheck",
+        "--types",
+        "node",
+        "--ignoreConfig",
+      ],
+      { cwd: root },
+    );
+  });
+});

@@ -61,7 +61,7 @@ export class Tool<Functions extends ToolFunctions = ToolFunctions> {
   readonly #definedAt: CallSite | undefined;
   #source: ToolDescription | undefined;
 
-  /** @internal Use `defineTool`. */
+  /** Use `defineTool`. */
   constructor(definition: ToolDefinition<Functions>, definedAt: CallSite | undefined) {
     checkGlobalName("a tool's", definition.name);
     for (const [key, value] of Object.entries(definition.functions)) {
