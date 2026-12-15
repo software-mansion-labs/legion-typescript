@@ -42,7 +42,7 @@ export type EvalOutcome =
  * `undefined` always means a fresh state.
  */
 export interface Sandbox {
-  /** Language name shown to the model, e.g. `"Lua 5.4"`. */
+  /** Language name shown to the model, e.g. `"JavaScript"`. */
   readonly language: string;
   /** Markdown bullet list of the language and sandbox rules. */
   readonly constraints: string;

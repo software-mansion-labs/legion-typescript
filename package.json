@@ -1,12 +1,12 @@
 {
-  "name": "@swmansion/evoca",
+  "name": "@swmansion/legion",
   "version": "0.1.0",
   "description": "AI agents that live inside your application and get things done by writing code",
   "license": "MIT",
   "author": "Software Mansion",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/software-mansion/evoca.git"
+    "url": "git+https://github.com/software-mansion-labs/legion-typescript.git"
   },
   "keywords": [
     "ai",
@@ -24,6 +24,7 @@
   "files": [
     "dist",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "exports": {
@@ -43,12 +44,13 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "pnpm run build",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "biome check .",
     "format": "biome check --write .",
     "test": "vitest run",
     "test:dist": "pnpm run build && node --test test/dist/built.test.mjs",
-    "test:live": "EVOCA_LIVE_TESTS=1 vitest run test/live --disable-console-intercept"
+    "test:live": "LEGION_LIVE_TESTS=1 vitest run test/live --disable-console-intercept"
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.111",
@@ -56,18 +58,24 @@
     "quickjs-wasi": "^3.6.4"
   },
   "peerDependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.0",
-    "pg": "^8.11.0"
+    "@ai-sdk/anthropic": "^4.0.0",
+    "@ai-sdk/google": "^4.0.0",
+    "@modelcontextprotocol/sdk": "^1.32.0"
   },
   "peerDependenciesMeta": {
-    "@modelcontextprotocol/sdk": {
+    "@ai-sdk/anthropic": {
       "optional": true
     },
-    "pg": {
+    "@ai-sdk/google": {
+      "optional": true
+    },
+    "@modelcontextprotocol/sdk": {
       "optional": true
     }
   },
   "devDependencies": {
+    "@ai-sdk/anthropic": "^4.0.118",
+    "@ai-sdk/google": "^4.0.136",
     "@biomejs/biome": "^2.6.6",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^22.20.5",

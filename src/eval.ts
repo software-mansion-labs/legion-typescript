@@ -1,6 +1,7 @@
 import type { Agent } from "./agent.js";
 import type { AgentConfig } from "./config.js";
 import { guardRefusal } from "./eval-guard.js";
+import { inEvaluationSlot } from "./evaluation-slots.js";
 import { sandboxTools } from "./help.js";
 import { byteLength, inspect, truncateContent } from "./messages.js";
 import type { EvalOutcome, Sandbox } from "./sandbox/sandbox.js";
@@ -15,6 +16,7 @@ export type EvalConfig = Pick<
   | "bindingScope"
   | "maxBindingsBytes"
   | "maxMessageLength"
+  | "thinkingTimeout"
 >;
 
 export interface EvalRun {
@@ -36,7 +38,7 @@ export interface EvalRun {
  * In order: the sandbox's static check, the eval guard, the evaluation under
  * the configured limits, and a size check of the variables it leaves behind.
  * Any of them failing is an error the agent reads; the previous variables
- * stand in that case.
+ * stand in that case, and the sub-agents the evaluation started are stopped.
  */
 export function runEval(run: EvalRun): Promise<EvalOutcome> {
   const { agent, code, config, sandbox } = run;
@@ -44,7 +46,18 @@ export function runEval(run: EvalRun): Promise<EvalOutcome> {
   const tools = sandboxTools(agent, scope.agent?.excludedTools);
 
   return Telemetry.span("sandbox.eval", { agent: agent.name, code }, async () => {
-    const outcome = await evaluate();
+    const parent = scope.agent?.runningAgent;
+    const childrenBefore = new Set(parent?.children);
+    let outcome: EvalOutcome | undefined;
+    try {
+      outcome = await evaluate();
+    } finally {
+      // The ids of the sub-agents a failed evaluation started went with its
+      // variables, so nothing could reach those sub-agents again.
+      if (!outcome?.ok) {
+        for (const child of parent?.children ?? []) if (!childrenBefore.has(child)) child.kill();
+      }
+    }
     return [
       outcome,
       outcome.ok
@@ -57,11 +70,12 @@ export function runEval(run: EvalRun): Promise<EvalOutcome> {
     const invalid = sandbox.check(code);
     if (invalid !== undefined) return { ok: false, error: invalid };
 
-    const refusal = await guardRefusal(config.evalGuard, code, {
-      agent,
-      agentId: scope.agent?.agentId,
-      tools,
-    });
+    const refusal = await guardRefusal(
+      config.evalGuard,
+      code,
+      { agent, agentId: scope.agent?.agentId, tools },
+      { signal: run.signal, timeout: config.thinkingTimeout },
+    );
     if (refusal !== undefined) return { ok: false, error: refusal };
 
     // Tools see this evaluation's signal, so whatever they started is told
@@ -70,30 +84,42 @@ export function runEval(run: EvalRun): Promise<EvalOutcome> {
     const stop = () => evaluation.abort(run.signal?.reason);
     run.signal?.addEventListener("abort", stop, { once: true });
 
-    let outcome: EvalOutcome;
+    let outcome: EvalOutcome | undefined;
     try {
-      outcome = await runInScope(
-        {
-          values: scope.values,
-          agent: scope.agent && { ...scope.agent, currentAction: run.action },
-          signal: evaluation.signal,
-        },
-        () =>
-          sandbox.execute({
-            code,
-            tools,
-            references: tools.flatMap((tool) => tool.references),
-            bindings: run.bindings,
-            timeout: config.sandboxTimeout,
-            maxMemory: config.sandboxMaxMemory,
-            signal: run.signal,
-          }),
+      outcome = await inEvaluationSlot(
+        run.signal,
+        config.sandboxTimeout,
+        (timeout) =>
+          runInScope(
+            {
+              values: scope.values,
+              agent: scope.agent && { ...scope.agent, currentAction: run.action },
+              signal: evaluation.signal,
+            },
+            () =>
+              sandbox.execute({
+                code,
+                tools,
+                references: tools.flatMap((tool) => tool.references),
+                bindings: run.bindings,
+                timeout,
+                maxMemory: config.sandboxMaxMemory,
+                signal: run.signal,
+              }),
+          ),
+        scope.agent,
       );
     } finally {
       run.signal?.removeEventListener("abort", stop);
       evaluation.abort(new Error("the evaluation is over"));
     }
 
+    if (!outcome) {
+      return {
+        ok: false,
+        error: `evaluation timed out after ${config.sandboxTimeout} ms waiting for the host, which runs as many evaluations as it may; it did not run, so try again`,
+      };
+    }
     if (!outcome.ok) return outcome;
 
     // "iteration" drops the variables after every execution, so their size never matters.

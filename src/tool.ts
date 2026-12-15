@@ -61,13 +61,9 @@ export class Tool<Functions extends ToolFunctions = ToolFunctions> {
   readonly #definedAt: CallSite | undefined;
   #source: ToolDescription | undefined;
 
-  /** @internal Use `defineTool`. */
+  /** Use `defineTool`. */
   constructor(definition: ToolDefinition<Functions>, definedAt: CallSite | undefined) {
-    if (!/^[A-Za-z_$][\w$]*$/.test(definition.name) || RESERVED_WORDS.has(definition.name)) {
-      throw new TypeError(
-        `a tool's name must be a JavaScript identifier, got: ${JSON.stringify(definition.name)}`,
-      );
-    }
+    checkGlobalName("a tool's", definition.name);
     for (const [key, value] of Object.entries(definition.functions)) {
       if (typeof value !== "function") {
         throw new TypeError(`${definition.name}.${key} must be a function, got: ${typeof value}`);
@@ -133,10 +129,45 @@ export function firstSentence(text: string): string | undefined {
   return sentence || undefined;
 }
 
+/**
+ * Throws unless `name` can be a global of the sandbox's code: a JavaScript
+ * identifier that no keyword or built-in global already owns, the ones the
+ * global object inherits included, since the code reaches tools and agents
+ * through globals of their names.
+ */
+export function checkGlobalName(owner: string, name: string): void {
+  if (typeof name !== "string" || !/^[A-Za-z_$][\w$]*$/.test(name) || RESERVED_WORDS.has(name)) {
+    throw new TypeError(
+      `${owner} name must be a JavaScript identifier, got: ${JSON.stringify(name)}`,
+    );
+  }
+  if (BUILT_IN_GLOBALS.has(name) || name in Object.prototype) {
+    throw new TypeError(
+      `${owner} name ${name} is a built-in global of JavaScript, which code could no longer reach; pick another`,
+    );
+  }
+}
+
 const RESERVED_WORDS = new Set(
   (
     "await break case catch class const continue debugger default delete do else enum export extends " +
     "false finally for function if import in instanceof let new null return static super switch this " +
     "throw true try typeof var void while with yield globalThis undefined NaN Infinity eval arguments"
+  ).split(" "),
+);
+
+// The guest's own globals: the language's, the engine's, and the ones the
+// sandbox stubs out.
+const BUILT_IN_GLOBALS = new Set(
+  (
+    "AggregateError Array ArrayBuffer AsyncDisposableStack Atomics BigInt BigInt64Array " +
+    "BigUint64Array Boolean DOMException DataView Date DisposableStack Error EvalError " +
+    "FinalizationRegistry Float16Array Float32Array Float64Array Function Int8Array Int16Array " +
+    "Int32Array InternalError Iterator JSON Map Math Number Object Promise Proxy RangeError " +
+    "ReferenceError Reflect RegExp Set SharedArrayBuffer String SuppressedError Symbol SyntaxError " +
+    "TypeError Uint8Array Uint8ClampedArray Uint16Array Uint32Array URIError WeakMap WeakRef " +
+    "WeakSet atob btoa decodeURI decodeURIComponent encodeURI encodeURIComponent escape unescape " +
+    "isFinite isNaN parseFloat parseInt performance console require fetch setTimeout setInterval " +
+    "setImmediate queueMicrotask"
   ).split(" "),
 );

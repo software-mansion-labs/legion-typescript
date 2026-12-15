@@ -4,7 +4,7 @@ import { defineTool, type Tool } from "./tool.js";
 import { currentScope } from "./vault.js";
 
 /**
- * In every agent's sandbox, added by Evoca itself. Under
+ * In every agent's sandbox, added by Legion itself. Under
  * `toolDocs: "on_demand"` the system prompt names each tool with a one-line
  * summary and the model calls `Help.help(Name)` to read a tool before using
  * it; over MCP the server's `help` tool returns the same text without an
@@ -22,7 +22,7 @@ Help - lists the tools available to this agent and describes one of them in full
     help(tool?: unknown): string {
       const scope = currentScope().agent;
       if (!scope) throw new Error("Help.help runs only inside an agent");
-      if (tool === undefined) return toolIndex(scope.agent, scope.excludedTools);
+      if (tool === undefined || tool === null) return toolIndex(scope.agent, scope.excludedTools);
       return toolHelp(scope.agent, scope.sandbox, referenceName(tool), scope.excludedTools);
     },
   },

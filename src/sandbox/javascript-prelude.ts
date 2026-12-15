@@ -27,6 +27,9 @@ export const JAVASCRIPT_PRELUDE = String.raw`
   var NativeString = String;
   var isSafeInteger = Number.isSafeInteger;
   var lineOf = RegExp.prototype.exec.bind(/<input>:(\d+)/);
+  // Bound now: by the time finish runs, the code may have replaced
+  // Set.prototype.has or Function.prototype.call.
+  var setHas = Function.prototype.call.bind(NativeSet.prototype.has);
 
   // What JSON has no form for: a Map crosses as an object, a Set as an array
   // and a bigint as a number when it fits. JSON itself drops functions and
@@ -72,9 +75,16 @@ export const JAVASCRIPT_PRELUDE = String.raw`
     return "thrown value of type " + typeof raised;
   }
 
+  // JSON turns an undefined argument into null, so the request also lists
+  // where they were, for the host to pass undefined there.
   function bridge(toolName, functionName) {
     return async function () {
-      var request = stringify({ tool: toolName, function: functionName, arguments: arrayFrom(arguments) }, wireReplacer);
+      var values = arrayFrom(arguments);
+      var missing = [];
+      for (var index = 0; index < values.length; index++) {
+        if (values[index] === undefined) missing[missing.length] = index;
+      }
+      var request = stringify({ tool: toolName, function: functionName, arguments: values, missing: missing }, wireReplacer);
       var response = parse(await host(request));
       if (response.ok) return response.value;
       throw new NativeError(response.error);
@@ -108,14 +118,15 @@ export const JAVASCRIPT_PRELUDE = String.raw`
       baseline = new NativeSet(ownNames(globalThis));
 
       objectKeys(setup.bindings).forEach(function (name) {
-        if (!baseline.has(name) && name !== "__proto__") globalThis[name] = setup.bindings[name];
+        if (!setHas(baseline, name) && name !== "__proto__") globalThis[name] = setup.bindings[name];
       });
     },
 
     // Turns how the code ended into the response text: its value and the
     // globals it created, as JSON. Names the environment started with, tools
     // included, are never exported, and a value JSON cannot hold (a
-    // function, a cycle) is left out.
+    // function, a cycle) is left out. Built with operators only, since the
+    // code may have replaced any method, so it cannot forge the envelope.
     finish: function (threw, value) {
       if (threw) return failure(describe(value));
 
@@ -126,18 +137,18 @@ export const JAVASCRIPT_PRELUDE = String.raw`
         return failure("the returned value is not plain data: " + describe(error));
       }
 
-      var parts = [];
+      var bindings = "";
       var names = objectKeys(globalThis);
       for (var index = 0; index < names.length; index++) {
         var name = names[index];
-        if (baseline.has(name)) continue;
+        if (setHas(baseline, name)) continue;
         try {
           var text = stringify(globalThis[name], wireReplacer);
-          if (text !== undefined) parts.push(stringify(name) + ":" + text);
+          if (text !== undefined) bindings += (bindings === "" ? "" : ",") + stringify(name) + ":" + text;
         } catch (ignored) {}
       }
 
-      return '{"ok":true' + (valueText === undefined ? "" : ',"value":' + valueText) + ',"bindings":{' + parts.join(",") + "}}";
+      return '{"ok":true' + (valueText === undefined ? "" : ',"value":' + valueText) + ',"bindings":{' + bindings + "}}";
     },
   };
 })

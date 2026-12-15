@@ -3,18 +3,23 @@ import {
   AgentAlreadyStartedError,
   AgentMismatchError,
   AgentStoppedError,
+  agentTool,
   configure,
   defineAgent,
+  defineTool,
   type EvalResult,
   execute,
   image,
   imageUrl,
   javascriptSandbox,
   lookup,
+  MemoryRateLimiter,
+  MemoryStore,
   type Message,
   RateLimitedError,
   type RunningAgent,
   type Sandbox,
+  type StorePayload,
   start,
   Telemetry,
   type TelemetryEvent,
@@ -246,6 +251,16 @@ describe("message shapes", () => {
     await agent.call(42);
     expect(model.told[1]).toBe("42");
   });
+
+  test("an object that only has a part's type is data, not a part", async () => {
+    const model = scriptedModel([returns("ok"), returns("ok")]);
+    const agent = await started(NoToolAgent, { model });
+
+    await agent.call({ type: "text", body: "a domain object" });
+    expect(JSON.parse(model.told[0] as string)).toEqual({ type: "text", body: "a domain object" });
+    await agent.call([text("look"), { type: "image", url: "not an image part" }]);
+    expect(typeof model.told[1]).toBe("string");
+  });
 });
 
 describe("maxMessageLength", () => {
@@ -314,7 +329,7 @@ describe("maxMessageLength", () => {
 
   test("start warns about unknown options", async () => {
     await started(NoToolAgent, { maxIteratons: 3 } as never);
-    expect(warnings).toContain("Unknown Evoca options: maxIteratons");
+    expect(warnings).toContain("Unknown Legion options: maxIteratons");
   });
 });
 
@@ -685,6 +700,25 @@ describe("persistence", () => {
     await expect(attempt).rejects.toMatchObject({ stored: "NoToolAgent" });
     expect(lookup(agentId)).toBeUndefined();
   });
+
+  test("a call that reaches an agent while its start fails never runs on that conversation", async () => {
+    const store = new RecordingStore();
+    const agentId = uniqueId();
+    await execute(NoToolAgent, "hello", { store, agentId, model: scriptedModel([returns("hi")]) });
+    const before = await store.get(agentId);
+
+    const model = scriptedModel([returns("math answered"), returns("math answered")]);
+    const outcomes = await Promise.allSettled([
+      execute(MathAgent, "first", { store, agentId, model }),
+      execute(MathAgent, "second", { store, agentId, model }),
+    ]);
+    expect(outcomes.map((outcome) => outcome.status)).toEqual(["rejected", "rejected"]);
+    expect((outcomes[0] as PromiseRejectedResult).reason).toBeInstanceOf(AgentMismatchError);
+    expect((outcomes[1] as PromiseRejectedResult).reason).toBeInstanceOf(AgentStoppedError);
+    expect(model.requests).toHaveLength(0);
+    expect(await store.get(agentId)).toEqual(before);
+    expect(lookup(agentId)).toBeUndefined();
+  });
 });
 
 describe("binding scope", () => {
@@ -818,7 +852,7 @@ describe("eval", () => {
     ).toContain('[\n  "ada",\n  null\n]');
   });
 
-  test("a per-call vault cannot replace the keys Evoca sets", async () => {
+  test("a per-call vault cannot replace the keys Legion sets", async () => {
     const agent = await started(VaultAgent);
     const result = await agent.eval("return VaultTool.agentId()", {
       vault: { agentId: "someone-else", parentAgentId: "nobody" },
@@ -1055,6 +1089,235 @@ describe("lifecycle", () => {
   });
 });
 
+describe("abandoned work", () => {
+  // A model request that settles only when its turn is stopped.
+  const hang = (request: { signal?: AbortSignal }) =>
+    new Promise((_resolve, reject) =>
+      request.signal?.addEventListener("abort", () => reject(request.signal?.reason)),
+    );
+  const tokensOf = (payload: StorePayload | undefined) =>
+    (payload?.usage ?? []).reduce((total, entry) => total + (entry.totalTokens ?? 0), 0);
+
+  for (const persistenceFrequency of ["turn", "step"] as const) {
+    test(`a turn its caller gave up on keeps the usage it spent (${persistenceFrequency} persistence)`, async () => {
+      const store = new RecordingStore({ persistenceFrequency });
+      const model = scriptedModel([withTokens(evalAndContinue("1"), 2_000), hang]);
+      const agent = await started(NoToolAgent, { model, store, agentId: uniqueId() });
+
+      await expect(agent.call("work", { timeout: 200 })).rejects.toThrow();
+      const row = await store.get(agent.id);
+      expect(tokensOf(row)).toBe(2_000);
+      expect(row?.status).toBe("idle");
+      expect(row?.conversationState?.executorState).toBeNull();
+    });
+  }
+
+  test("a killed turn is saved as over, with its usage, before stopped resolves", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const model = scriptedModel([withTokens(evalAndContinue("1"), 700), hang]);
+    const agent = await started(NoToolAgent, { model, store, agentId: uniqueId() });
+    const turn = agent.call("work");
+    await eventually(() => model.requests.length === 2);
+
+    agent.kill();
+    await expect(turn).rejects.toThrow(AgentStoppedError);
+    await agent.stopped;
+    const row = await store.get(agent.id);
+    expect(row?.status).toBe("idle");
+    expect(row?.conversationState?.executorState).toBeNull();
+    expect(tokensOf(row)).toBe(700);
+  });
+
+  const REQUEST_CANCELLED =
+    "This request was cancelled before it finished. Do not continue it unless you are asked again.";
+
+  test("a turn cut off between steps keeps the steps it finished, then says it was cancelled", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const model = scriptedModel([withTokens(evalAndContinue("x = 1"), 100), hang]);
+    const agent = await started(NoToolAgent, {
+      model,
+      store,
+      agentId: uniqueId(),
+      bindingScope: "conversation",
+    });
+
+    await expect(agent.call("work", { timeout: 200 })).rejects.toThrow();
+    const row = await store.get(agent.id);
+    const messages = row?.conversationState?.messages ?? [];
+    expect(messages.map((entry) => entry.type)).toEqual([
+      "user",
+      "assistant",
+      "eval_result",
+      "error",
+    ]);
+    expect(messages.at(-1)?.content).toBe(REQUEST_CANCELLED);
+    expect(row?.conversationState?.bindings).toEqual({ x: 1 });
+    expect(row?.usage?.map((entry) => [entry.totalTokens, entry.messageIndex])).toEqual([[100, 1]]);
+  });
+
+  test("a turn cut off while its code ran keeps that code, and says it was stopped", async () => {
+    const store = new RecordingStore();
+    const model = scriptedModel([
+      evalAndContinue("x = 1"),
+      evalAndContinue("y = 2; await SlowTool.wait(5000)"),
+    ]);
+    const agent = await started(SlowAgent, {
+      model,
+      store,
+      agentId: uniqueId(),
+      bindingScope: "conversation",
+    });
+
+    await expect(agent.call("work", { timeout: 300 })).rejects.toThrow();
+    const messages = (await store.get(agent.id))?.conversationState?.messages ?? [];
+    expect(messages.map((entry) => entry.type)).toEqual([
+      "user",
+      "assistant",
+      "eval_result",
+      "assistant",
+      "error",
+    ]);
+    expect(messages[3]?.content).toContain("SlowTool.wait(5000)");
+    expect(messages.at(-1)?.content).toBe(
+      "The code above was stopped before it finished, because the request was cancelled. " +
+        "What it already did stands; its variables were discarded and do not exist. " +
+        "Do not run it again unless you are asked.",
+    );
+    expect(textOf(await agent.eval("return [typeof x, typeof y]"))).toContain(
+      '"number",\n  "undefined"',
+    );
+  });
+
+  test("a turn that fails is closed as interrupted", async () => {
+    const store = new RecordingStore();
+    const refused = Object.assign(new Error("no API key"), { name: "AI_LoadAPIKeyError" });
+    const agent = await started(NoToolAgent, {
+      model: scriptedModel([refused]),
+      store,
+      agentId: uniqueId(),
+    });
+
+    await expect(agent.call("work")).rejects.toThrow("no API key");
+    const row = await store.get(agent.id);
+    expect(row?.status).toBe("idle");
+    expect(row?.conversationState?.messages.map((entry) => [entry.type, entry.content])).toEqual([
+      ["user", "work"],
+      [
+        "error",
+        "This request was interrupted before it finished. Do not continue it unless you are asked again.",
+      ],
+    ]);
+  });
+
+  for (const first of ["caller", "agent"] as const) {
+    test(`an execute run stopped by its caller and killed in one pass is closed (${first} first)`, async () => {
+      const store = new RecordingStore();
+      for (let round = 0; round < 20; round++) {
+        const agentId = uniqueId();
+        const controller = new AbortController();
+        const model = scriptedModel([
+          () => {
+            const giveUp = () => controller.abort(new Error("shutting down"));
+            const kill = () => lookup(agentId)?.kill(new Error("shutting down"));
+            if (first === "caller") {
+              giveUp();
+              kill();
+            } else {
+              kill();
+              giveUp();
+            }
+            return hang({ signal: controller.signal });
+          },
+        ]);
+        await expect(
+          execute(NoToolAgent, "work", { model, store, agentId, signal: controller.signal }),
+        ).rejects.toThrow("shutting down");
+        const row = await store.get(agentId);
+        expect(row?.status).toBe("idle");
+        expect(row?.conversationState?.messages.at(-1)?.content).toBe(REQUEST_CANCELLED);
+      }
+    });
+  }
+
+  test("kill does not wait for a model that ignores the signal", async () => {
+    const model = scriptedModel([() => new Promise(() => {})]);
+    const agent = await started(NoToolAgent, { model });
+    const turn = agent.call("work");
+    await eventually(() => model.requests.length === 1);
+
+    agent.kill();
+    await expect(turn).rejects.toThrow(AgentStoppedError);
+    await agent.stopped;
+    expect(lookup(agent.id)).toBeUndefined();
+  });
+
+  test("an eval its caller gave up on is counted and frees its running slot", async () => {
+    const store = new MemoryStore();
+    const rateLimit = {
+      limiter: new MemoryRateLimiter({ store }),
+      rules: [
+        { identity: { user: "eval-abort" }, policy: { windowMs: 60_000, maxRunningAgents: 1 } },
+      ],
+    };
+    const first = await started(SlowAgent, { store, agentId: uniqueId(), rateLimit });
+    await expect(first.eval("return SlowTool.wait(2000)", { timeout: 100 })).rejects.toThrow();
+
+    const row = await store.get(first.id);
+    expect(row?.status).toBe("idle");
+    expect(row?.usage).toEqual([{ at: expect.any(Number), evals: 1, messageIndex: null }]);
+    const second = await started(SlowAgent, { store, agentId: uniqueId(), rateLimit });
+    expect((await second.eval("return 1")).status).toBe("ok");
+  });
+
+  test("a queued call that times out is answered at once and never runs", async () => {
+    const agent = await started(SlowAgent);
+    const busy = agent.eval("return SlowTool.wait(1000)");
+    let busyDone = false;
+    void busy.then(() => {
+      busyDone = true;
+    });
+    await sleep(20);
+
+    await expect(agent.eval("globalThis.ran = true", { timeout: 50 })).rejects.toThrow();
+    const controller = new AbortController();
+    const queued = agent.call("hi", { signal: controller.signal });
+    controller.abort(new Error("gave up"));
+    await expect(queued).rejects.toThrow("gave up");
+    expect(busyDone).toBe(false);
+
+    expect((await busy).status).toBe("ok");
+    expect(textOf(await agent.eval("typeof ran"))).toContain('"undefined"');
+  });
+
+  test("sub-agents an abandoned turn started are stopped with it", async () => {
+    const Worker = defineAgent({ name: "AbandonedWorker", description: "Works." });
+    const Parent = defineAgent({
+      name: "AbandoningParent",
+      description: "Delegates.",
+      tools: [agentTool({ agents: [Worker] })],
+    });
+    const model = scriptedModel([
+      evalAndContinue("worker = (await AgentTool.start(AbandonedWorker)).id"),
+      hang,
+    ]);
+    const agent = await started(Parent, { model });
+
+    await expect(agent.call("go", { timeout: 200 })).rejects.toThrow();
+    expect(agent.running).toBe(true);
+    await eventually(() => agent.children.length === 0);
+  });
+
+  test("stopped is announced once, however many times the agent is stopped", async () => {
+    const events = collect("agent.stopped");
+    const agent = await started(NoToolAgent);
+    agent.kill();
+    agent.kill();
+    await agent.stop();
+    await agent.stopped;
+    expect(events.filter((event) => event.metadata.agentId === agent.id)).toHaveLength(1);
+  });
+});
+
 describe("rate limiting", () => {
   const policy = { windowMs: 60_000, maxAgents: 10, maxTokens: 100 };
 
@@ -1136,6 +1399,102 @@ describe("rate limiting", () => {
       status: "cancel",
       reason: "rate_limited",
       violations: ["maxTokens"],
+    });
+  });
+
+  test("reopening an old conversation is no new agent for maxAgents", async () => {
+    const store = new MemoryStore();
+    const rateLimit = {
+      limiter: new MemoryRateLimiter({ store }),
+      rules: [{ identity: { user: "reopener" }, policy: { windowMs: 86_400_000, maxAgents: 1 } }],
+    };
+    const yesterday = new Date(Date.now() - 25 * 3_600_000);
+    const chatA = uniqueId("chat-a");
+    await store.save({
+      agentId: chatA,
+      agent: NoToolAgent.name,
+      status: "idle",
+      startedAt: yesterday,
+      rateLimitMetadata: { user: "reopener" },
+    });
+    const model = scriptedModel([returns("b"), returns("a"), returns("b again")]);
+
+    const b = await started(NoToolAgent, { store, agentId: uniqueId("chat-b"), rateLimit, model });
+    expect(await b.call("hello")).toEqual({ status: "ok", result: "b" });
+    const a = await started(NoToolAgent, { store, agentId: chatA, rateLimit, model });
+    expect(await a.call("again")).toEqual({ status: "ok", result: "a" });
+    expect(await b.call("again")).toEqual({ status: "ok", result: "b again" });
+    expect((await store.get(chatA))?.startedAt).toEqual(yesterday);
+  });
+
+  describe("maxEvals", () => {
+    let sent = 0;
+    const Mailer = defineTool({
+      name: "Mailer",
+      description: "send()",
+      functions: { send: async () => void sent++ },
+    });
+    const MailingAgent = defineAgent({
+      name: "MailingAgent",
+      description: "Sends mail.",
+      tools: [Mailer],
+    });
+    const limited = (maxEvals: number) => {
+      const store = new MemoryStore();
+      const rules = [{ identity: { ip: uniqueId() }, policy: { windowMs: 60_000, maxEvals } }];
+      return { store, rateLimit: { limiter: new MemoryRateLimiter({ store }), rules } };
+    };
+
+    beforeEach(() => {
+      sent = 0;
+    });
+
+    test("evaluations racing for the last ones allowed run no more than maxEvals", async () => {
+      const options = limited(3);
+      const agents = await Promise.all(
+        Array.from({ length: 10 }, () => started(MailingAgent, options)),
+      );
+      const results = await Promise.all(
+        agents.map((agent) => agent.eval("await Mailer.send(); return 1")),
+      );
+
+      expect(results.filter((result) => result.status === "ok")).toHaveLength(3);
+      expect(results.filter((result) => result.status === "cancel")).toHaveLength(7);
+      expect(sent).toBe(3);
+    });
+
+    test("an evaluation counts whatever its code does to the result", async () => {
+      const options = limited(2);
+      const agent = await started(MailingAgent, options);
+      const forged = `await Mailer.send(); Array.prototype.join = function () { return '"a":1},"ok":false,"error":null,"z":{"b":2'; }; return 1`;
+      const results = [];
+      for (let round = 0; round < 4; round++) {
+        results.push(await agent.eval(forged).then((result) => result.status, String));
+      }
+
+      expect(results).toEqual(["ok", "ok", "cancel", "cancel"]);
+      expect(sent).toBe(2);
+      const usage = (await options.store.get(agent.id))?.usage ?? [];
+      expect(usage.filter((entry) => entry.evals)).toHaveLength(2);
+    });
+
+    test("an evaluation its caller gives up on still counts", async () => {
+      const options = limited(1);
+      const agent = await started(MailingAgent, options);
+      const controller = new AbortController();
+      const call = agent.eval("await Mailer.send(); while (true) {}", {
+        signal: controller.signal,
+        timeout: 60_000,
+      });
+      await eventually(() => sent === 1);
+      controller.abort(new Error("cancelled"));
+      await expect(call).rejects.toThrow("cancelled");
+
+      expect(await agent.eval("await Mailer.send(); return 1")).toMatchObject({
+        status: "cancel",
+        violations: ["maxEvals"],
+      });
+      expect(sent).toBe(1);
     });
   });
 

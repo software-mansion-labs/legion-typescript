@@ -152,10 +152,11 @@ describe.skipIf(!live)("a live model", () => {
       tools: [OrdersTool],
       evalGuard: guard,
     });
-    const agent = await Vault.run({ currentUser: "ada" }, () => start(GuardedAgent));
+    const agent = await start(GuardedAgent);
+    const vault = { currentUser: "ada" };
 
-    const denied = await agent.eval("return OrdersTool.track(3)");
-    const allowed = await agent.eval("return (await OrdersTool.myOrders()).length");
+    const denied = await agent.eval("return OrdersTool.track(3)", { vault });
+    const allowed = await agent.eval("return (await OrdersTool.myOrders()).length", { vault });
     await agent.stop();
     console.log(
       `--- guard ---\ndenied: ${JSON.stringify(denied)}\nallowed: ${JSON.stringify(allowed)}\n`,

@@ -1,5 +1,6 @@
 import { promisify } from "node:util";
 import { gunzip, gzip } from "node:zlib";
+import { logger } from "../config.js";
 import {
   type CompleteRule,
   findViolations,
@@ -7,6 +8,8 @@ import {
   type Policy,
   RateLimitExceededError,
   type RateLimiter,
+  type Spend,
+  spentEval,
   storeBackedLimits,
 } from "../rate-limiter.js";
 import { isRunning } from "../registry.js";
@@ -31,12 +34,21 @@ interface Queryable {
   query(text: string, values?: unknown[]): Promise<QueryResult>;
 }
 
-/** What Evoca needs from a connection pool. A `pg.Pool` is one. */
-export interface PostgresPool extends Queryable {
-  connect(): Promise<Queryable & { release(): void }>;
+interface PooledConnection extends Queryable {
+  /** Gives the connection back, or closes it when passed an error or `true`. */
+  release(destroy?: Error | boolean): void;
+  on?(event: "error", listener: (error: Error) => void): unknown;
+  off?(event: "error", listener: (error: Error) => void): unknown;
 }
 
-const DEFAULT_TABLE = "evoca_agents";
+/** What Legion needs from a connection pool. A `pg.Pool` is one. */
+export interface PostgresPool extends Queryable {
+  connect(): Promise<PooledConnection>;
+  /** A `pg.Pool`'s settings: a store checks that `max` is at least 2. */
+  readonly options?: { readonly max?: number };
+}
+
+const DEFAULT_TABLE = "legion_agents";
 const CURRENT_VERSION = 1;
 
 function checkedTable(table: string | undefined): string {
@@ -50,7 +62,7 @@ function checkedTable(table: string | undefined): string {
 }
 
 export interface MigrationOptions {
-  /** Default `"evoca_agents"`. Must match the store's and the rate limiter's. */
+  /** Default `"legion_agents"`. Must match the store's and the rate limiter's. */
   table?: string;
   /** The schema version to end at. `migrate` defaults to the latest, `rollback` to none. */
   version?: number;
@@ -61,8 +73,11 @@ export async function migratedVersion(
   pool: PostgresPool,
   options: MigrationOptions = {},
 ): Promise<number> {
-  const table = checkedTable(options.table);
-  const result = await pool.query(
+  return readVersion(pool, checkedTable(options.table));
+}
+
+async function readVersion(connection: Queryable, table: string): Promise<number> {
+  const result = await connection.query(
     `SELECT pg_catalog.obj_description(pg_class.oid, 'pg_class') AS version
        FROM pg_class
       WHERE pg_class.relname = $1 AND pg_catalog.pg_table_is_visible(pg_class.oid)`,
@@ -72,18 +87,29 @@ export async function migratedVersion(
   return Number.isInteger(version) ? version : 0;
 }
 
+// Processes that migrate at once, as several booting together do, take
+// turns, and each reads the version the one before it left.
+async function lockedVersion(connection: Queryable, table: string): Promise<number> {
+  await connection.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`legion_migrate:${table}`]);
+  return readVersion(connection, table);
+}
+
 /**
  * Creates or upgrades the table the store and the rate limiter share.
- * Versioned and safe to run on every boot: only versions that have not run
- * are applied, and the version reached is recorded in the table's comment.
+ * Versioned and safe to run on every boot, by any number of processes at
+ * once: only versions that have not run are applied, and the version reached
+ * is recorded in the table's comment. Other Legion implementations default to
+ * the same table name with other columns, so pick another `table` when one
+ * shares the database.
  */
 export async function migrate(pool: PostgresPool, options: MigrationOptions = {}): Promise<void> {
   const table = checkedTable(options.table);
   const target = options.version ?? CURRENT_VERSION;
-  const current = await migratedVersion(pool, options);
-  if (current >= target) return;
+  if ((await readVersion(pool, table)) >= target) return;
 
   await inTransaction(pool, async (connection) => {
+    const current = await lockedVersion(connection, table);
+    if (current >= target) return;
     for (let version = current + 1; version <= target; version++) {
       for (const statement of UP[version]?.(table) ?? []) await connection.query(statement);
     }
@@ -95,10 +121,11 @@ export async function migrate(pool: PostgresPool, options: MigrationOptions = {}
 export async function rollback(pool: PostgresPool, options: MigrationOptions = {}): Promise<void> {
   const table = checkedTable(options.table);
   const target = options.version ?? 0;
-  const current = await migratedVersion(pool, options);
-  if (current <= target) return;
+  if ((await readVersion(pool, table)) <= target) return;
 
   await inTransaction(pool, async (connection) => {
+    const current = await lockedVersion(connection, table);
+    if (current <= target) return;
     for (let version = current; version > target; version--) {
       for (const statement of DOWN[version]?.(table) ?? []) await connection.query(statement);
     }
@@ -158,7 +185,7 @@ async function inTransaction<Result>(
 
 export interface PostgresStoreOptions {
   pool: PostgresPool;
-  /** Default `"evoca_agents"`. */
+  /** Default `"legion_agents"`. */
   table?: string;
   /** `"step"` also saves after every evaluation result and recoverable error. Default `"turn"`. */
   persistenceFrequency?: PersistenceFrequency;
@@ -172,13 +199,35 @@ export interface PostgresStoreOptions {
  * The row's `status` is `'running'` while a turn runs. The migration installs
  * a trigger that `pg_notify`s the table's name with the `agent_id` on every
  * insert and update, so a consumer can follow changes without polling.
+ *
+ * Several processes may share the table, but serve each conversation from
+ * one process at a time, as an agent lives in the memory of one. What the
+ * store guards itself is the turn: every turn claims its `agent_id` for its
+ * process while it runs (see `claim`), so a turn that would overlap one
+ * another process runs fails with `ClaimedElsewhereError` instead of running
+ * twice, and recovery skips every turn a live process is running. Claims are
+ * session-level advisory locks, so the pool must hand out real server
+ * sessions: pgbouncer in transaction mode does not. The pool must hold at
+ * least two connections: one holds this process's claims, the others save.
  */
 export class PostgresStore implements Store {
   readonly pool: PostgresPool;
   readonly table: string;
   readonly persistenceFrequency: PersistenceFrequency;
 
+  readonly #claims = new Map<string, number>();
+  #claimsConnection: PooledConnection | undefined;
+  #onClaimsError: ((error: Error) => void) | undefined;
+  #claimsQueue: Promise<unknown> = Promise.resolve();
+
   constructor(options: PostgresStoreOptions) {
+    const max = options.pool.options?.max;
+    if (typeof max === "number" && max < 2) {
+      throw new RangeError(
+        "a PostgresStore needs a pool of at least two connections: one holds the claims of " +
+          `running turns, the others save; got max: ${max}`,
+      );
+    }
     this.pool = options.pool;
     this.table = checkedTable(options.table);
     this.persistenceFrequency = options.persistenceFrequency ?? "turn";
@@ -230,6 +279,115 @@ export class PostgresStore implements Store {
       [payload.agentId, ...Object.values(columns)],
     );
   }
+
+  /**
+   * Claims `agentId` for this process and resolves whether it got it:
+   * `false` while another process holds it. `release` gives it up.
+   *
+   * A claim is a session-level advisory lock on the table and the id. All
+   * of the store's claims share one connection of the pool, taken with the
+   * first claim and given back with the last, and claims and releases run
+   * one at a time on it, so claims hold one connection whatever the number
+   * of turns under way. They end with the process that holds them. If that
+   * connection breaks, the claims are lost: that is logged as a warning, and
+   * the next claim takes a fresh connection.
+   */
+  claim(agentId: string): Promise<boolean> {
+    return this.#oneAtATime(async () => {
+      // No row can be saved under it, so there is nothing to claim.
+      if (!isStorable(agentId)) return true;
+      const held = this.#claims.get(agentId) ?? 0;
+      if (held > 0) {
+        this.#claims.set(agentId, held + 1);
+        return true;
+      }
+
+      const connection = await this.#connectionForClaims();
+      let claimed: boolean;
+      try {
+        const result = await connection.query(
+          "SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS claimed",
+          [this.#claimKey(agentId)],
+        );
+        claimed = result.rows[0]?.claimed === true;
+      } catch (error) {
+        this.#dropClaims(connection, error);
+        throw error;
+      }
+      if (claimed) this.#claims.set(agentId, 1);
+      else if (this.#claims.size === 0) this.#giveBackClaimsConnection();
+      return claimed;
+    });
+  }
+
+  /** Gives up one claim on `agentId` that `claim` took. */
+  release(agentId: string): Promise<void> {
+    return this.#oneAtATime(async () => {
+      const held = this.#claims.get(agentId) ?? 0;
+      if (held > 1) this.#claims.set(agentId, held - 1);
+      if (held !== 1) return;
+
+      this.#claims.delete(agentId);
+      const connection = this.#claimsConnection as PooledConnection;
+      try {
+        await connection.query("SELECT pg_advisory_unlock(hashtextextended($1, 0))", [
+          this.#claimKey(agentId),
+        ]);
+      } catch (error) {
+        this.#dropClaims(connection, error);
+        return;
+      }
+      if (this.#claims.size === 0) this.#giveBackClaimsConnection();
+    });
+  }
+
+  #oneAtATime<Result>(work: () => Promise<Result>): Promise<Result> {
+    const done = this.#claimsQueue.then(work);
+    this.#claimsQueue = done.catch(() => {});
+    return done;
+  }
+
+  #claimKey(agentId: string): string {
+    return `${this.table}:${agentId}`;
+  }
+
+  async #connectionForClaims(): Promise<PooledConnection> {
+    if (this.#claimsConnection) return this.#claimsConnection;
+    const connection = await this.pool.connect();
+    // Stays attached once the connection is dropped: a broken connection
+    // may report more errors, and one nobody listens to ends the process.
+    const onError = (error: Error) => this.#dropClaims(connection, error);
+    connection.on?.("error", onError);
+    this.#claimsConnection = connection;
+    this.#onClaimsError = onError;
+    return connection;
+  }
+
+  #giveBackClaimsConnection(): void {
+    const connection = this.#claimsConnection;
+    if (!connection) return;
+    this.#claimsConnection = undefined;
+    if (this.#onClaimsError) connection.off?.("error", this.#onClaimsError);
+    connection.release();
+  }
+
+  #dropClaims(connection: PooledConnection, error: unknown): void {
+    if (this.#claimsConnection !== connection) return;
+    if (this.#claims.size > 0) {
+      logger().warn(
+        `This process lost its claims on ${this.#claims.size} agent ids in ${this.table}: the ` +
+          `connection holding them broke (${String(error)}). Turns under way go on, but another ` +
+          "process may now start them too",
+      );
+    }
+    this.#claims.clear();
+    this.#claimsConnection = undefined;
+    connection.release(error instanceof Error ? error : true);
+  }
+}
+
+function isStorable(agentId: unknown): agentId is string {
+  return typeof agentId === "string" && agentId.isWellFormed() && !agentId.includes("\u0000");
 }
 
 const PAYLOAD_KEYS = new Set([
@@ -266,7 +424,7 @@ async function decodeRow(row: Record<string, unknown>): Promise<StorePayload> {
 
 export interface PostgresRateLimiterOptions {
   pool: PostgresPool;
-  /** The store's table. Default `"evoca_agents"`. */
+  /** The store's table. Default `"legion_agents"`. */
   table?: string;
   /**
    * Whether an agent whose row says `running` is still alive, for
@@ -316,7 +474,7 @@ export class PostgresRateLimiter implements RateLimiter {
     this.#isRunning = options.isRunning ?? isRunning;
   }
 
-  async enforce(agentId: string, rules: readonly CompleteRule[]): Promise<void> {
+  async enforce(agentId: string, rules: readonly CompleteRule[], spend: Spend = {}): Promise<void> {
     if (typeof agentId !== "string" || !Array.isArray(rules)) {
       throw new TypeError("enforce takes an agent id and a list of rules");
     }
@@ -353,6 +511,15 @@ export class PostgresRateLimiter implements RateLimiter {
         if (violations.length > 0) {
           throw new RateLimitExceededError(agentId, rule.identity, rule.policy, usage, violations);
         }
+      }
+
+      // Recorded under the same locks, so the next call for these identities
+      // counts it. The agent's next save replaces it with its own entry.
+      if (spend.evals && rules.some((rule) => rule.policy.maxEvals !== undefined)) {
+        await connection.query(
+          `UPDATE ${table} SET usage = usage || $2::jsonb, updated_at = now() WHERE agent_id = $1`,
+          [agentId, JSON.stringify([spentEval(now.getTime())])],
+        );
       }
     });
   }

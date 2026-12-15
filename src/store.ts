@@ -25,7 +25,8 @@ export interface ConversationState {
 /**
  * One entry per model request, in order: the usage the provider reported,
  * when the response arrived, the position in the stored messages of the
- * assistant message it produced (`null` when it produced none), and
+ * assistant message it produced (`null` when it produced none, or when the
+ * conversation no longer holds it), and
  * `evals: 1` when its action ran code. An `eval` call records an entry with
  * no token counts.
  */
@@ -56,7 +57,7 @@ export interface StorePayload {
 }
 
 /**
- * Persists agent conversations. Evoca decides when to save; a store decides
+ * Persists agent conversations. Legion decides when to save; a store decides
  * where.
  *
  * By default a conversation is saved after the user's message is appended
@@ -64,6 +65,14 @@ export interface StorePayload {
  * an answer is a commit receipt. A store whose `persistenceFrequency` is
  * `"step"` is also saved after every evaluation result and recoverable
  * error, with the state needed to finish the turn after a crash.
+ *
+ * A store several processes share may also claim ids across them, with
+ * `claim` and `release`. Legion then holds a claim on an agent's id for every
+ * turn of its model and while a start reads and saves the row, so a turn
+ * that would overlap one another process runs fails with
+ * `ClaimedElsewhereError`, and recovery skips every turn a live process is
+ * running. Without them, turns and recovery are kept apart within one
+ * process only.
  */
 export interface Store {
   /** The conversation saved under `agentId`, or `undefined`. */
@@ -72,6 +81,14 @@ export interface Store {
   list(limit: number): Promise<StorePayload[]>;
   /** Saves a partial update. Throws when it cannot. */
   save(payload: StorePayload): Promise<void>;
+  /**
+   * Claims `agentId` for this process and resolves whether it got it:
+   * `false` while another process holds it. An id claimed twice in one
+   * process stays claimed until its second `release`.
+   */
+  claim?(agentId: string): Promise<boolean>;
+  /** Gives up one claim on `agentId` that `claim` took. */
+  release?(agentId: string): Promise<void>;
   /** Default `"turn"`. */
   readonly persistenceFrequency?: PersistenceFrequency;
 }

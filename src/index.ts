@@ -71,12 +71,14 @@ export {
   type ResolvedRateLimit,
   type Rule,
   resolveRateLimit,
+  type Spend,
 } from "./rate-limiter.js";
 export {
   AgentAlreadyStartedError,
   AgentMismatchError,
   AgentStoppedError,
   type CallOptions,
+  ClaimedElsewhereError,
   type EvalOptions,
   type EvalResult,
   type RateLimited,

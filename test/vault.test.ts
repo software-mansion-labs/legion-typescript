@@ -1,11 +1,14 @@
 import { describe, expect, test } from "vitest";
 import {
+  AgentMismatchError,
   agentTool,
   defineAgent,
   defineTool,
   execute,
   javascriptSandbox,
+  MemoryStore,
   parallel,
+  resume,
   start,
   Vault,
 } from "../src/index.js";
@@ -15,7 +18,7 @@ import {
   returns,
   scriptedModel,
 } from "./support/scripted-model.js";
-import { sleep } from "./support/stores.js";
+import { sleep, uniqueId } from "./support/stores.js";
 import { VaultTool } from "./support/tools.js";
 
 const whoAmI = () => scriptedModel([evalAndComplete("return VaultTool.read('currentUser')")]);
@@ -68,7 +71,7 @@ describe("Vault", () => {
     ]);
   });
 
-  test("a stored undefined is a value, and the keys Evoca answers cannot be set", () => {
+  test("a stored undefined is a value, and the keys Legion answers cannot be set", () => {
     Vault.run({ nothing: undefined, agentId: "forged", parentAgentId: "forged" }, () => {
       expect(Vault.has("nothing")).toBe(true);
       expect(Vault.fetch("nothing")).toBeUndefined();
@@ -86,22 +89,105 @@ describe("the vault reaches tools wherever the agent runs", () => {
     expect(result).toEqual({ status: "ok", result: "ada" });
   });
 
-  test("a long-lived agent keeps the vault of where it was started, whoever calls it later", async () => {
+  test("a long-lived agent's tools read the vault of each caller, never an earlier one's", async () => {
     const agent = await Vault.run({ currentUser: "ada" }, () =>
       start(VaultAgent, {
         model: scriptedModel([
+          evalAndComplete("return VaultTool.read('currentUser')"),
           evalAndComplete("return VaultTool.read('currentUser')"),
           evalAndComplete("return VaultTool.read('currentUser')"),
         ]),
       }),
     );
 
-    expect(await agent.call("who?")).toEqual({ status: "ok", result: "ada" });
-    expect(await Vault.run({ currentUser: "mallory" }, () => agent.call("and now?"))).toEqual({
+    expect(await Vault.run({ currentUser: "ada" }, () => agent.call("who?"))).toEqual({
       status: "ok",
       result: "ada",
     });
+    expect(await Vault.run({ currentUser: "grace" }, () => agent.call("and now?"))).toEqual({
+      status: "ok",
+      result: "grace",
+    });
+    expect(await agent.call("and from nowhere?")).toEqual({ status: "ok", result: null });
+    expect(
+      await Vault.run({ currentUser: "grace" }, () =>
+        agent.eval("return VaultTool.read('currentUser')"),
+      ),
+    ).toMatchObject({ text: expect.stringContaining('"grace"') });
+    expect(await agent.eval("return VaultTool.read('currentUser')")).toMatchObject({
+      text: expect.stringContaining("null"),
+    });
     await agent.stop();
+  });
+
+  test("the vault an agent starts with stays with it, under each caller's and a call's own", async () => {
+    const agent = await start(VaultAgent, {
+      vault: { currentUser: "ada" },
+      model: scriptedModel([
+        evalAndComplete(
+          "return [await VaultTool.read('currentUser'), await VaultTool.read('tenant')]",
+        ),
+        evalAndComplete("return VaultTool.read('currentUser')"),
+      ]),
+    });
+    expect(
+      await Vault.run({ currentUser: "mallory", tenant: "acme" }, () => agent.call("who?")),
+    ).toEqual({ status: "ok", result: ["ada", "acme"] });
+    expect(await agent.call("who now?", { vault: { currentUser: "grace" } })).toEqual({
+      status: "ok",
+      result: "grace",
+    });
+    await agent.stop();
+  });
+
+  test("execute on a live id answers as its caller, and refuses another definition", async () => {
+    const store = new MemoryStore();
+    const agentId = uniqueId("ticket");
+    const live = await Vault.run({ currentUser: "ada" }, () =>
+      start(VaultAgent, {
+        agentId,
+        store,
+        model: scriptedModel([
+          evalAndComplete("return VaultTool.read('currentUser')"),
+          evalAndComplete("return VaultTool.read('currentUser')"),
+        ]),
+      }),
+    );
+    try {
+      expect(
+        await execute(VaultAgent, "who am I?", { agentId, store, vault: { currentUser: "bob" } }),
+      ).toEqual({ status: "ok", result: "bob" });
+      expect(
+        await Vault.run({ currentUser: "bob" }, () =>
+          execute(VaultAgent, "who am I?", { agentId, store }),
+        ),
+      ).toEqual({ status: "ok", result: "bob" });
+
+      const ReadOnly = defineAgent({ name: "ReadOnlyAgent", description: "Reads." });
+      const refused = execute(ReadOnly, "hi", { agentId, store });
+      await expect(refused).rejects.toThrow(AgentMismatchError);
+      await expect(refused).rejects.toThrow("belongs to the agent VaultReadingAgent");
+    } finally {
+      await live.stop();
+    }
+  });
+
+  test("resume of a live agent takes equal vault values, in new objects, and refuses others", async () => {
+    const store = new MemoryStore();
+    const agentId = uniqueId("ticket");
+    const ada = () => ({ id: 1, name: "ada", roles: ["admin"] });
+    const live = await start(VaultAgent, { agentId, store, vault: { currentUser: ada() } });
+    try {
+      expect(await resume(agentId, { store, vault: { currentUser: ada() } })).toBe(live);
+      expect(await resume(agentId, { store })).toBe(live);
+      for (const other of [{ ...ada(), id: 2 }, { ...ada(), roles: ["admin", "owner"] }, "ada"]) {
+        await expect(resume(agentId, { store, vault: { currentUser: other } })).rejects.toThrow(
+          "was started with other vault values",
+        );
+      }
+    } finally {
+      await live.stop();
+    }
   });
 
   test("the vault start option wins over the surrounding values, for an agent started outside a request", async () => {
@@ -217,7 +303,7 @@ describe("generated code cannot touch the vault", () => {
   });
 
   test("code reads only what a tool chooses to return, and cannot change what tools see", async () => {
-    const agent = await Vault.run({ currentUser: "ada" }, () => start(VaultAgent));
+    const agent = await start(VaultAgent, { vault: { currentUser: "ada" } });
     const result = await agent.eval(`
       globalThis.currentUser = "mallory";
       globalThis.Vault = { get: () => "mallory" };

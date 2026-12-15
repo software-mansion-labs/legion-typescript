@@ -149,6 +149,8 @@ function evaluate(request: EvalRequest, wasm: WebAssembly.Module): Promise<EvalO
           );
         }
       } else if (message.type === "call") {
+        // Calls the guest made before it was stopped may still arrive.
+        if (settled) return;
         void callTool(message.request, tools, references).then((response) => {
           if (!settled) worker.postMessage({ id: message.id, response });
         });
@@ -182,6 +184,8 @@ interface ToolCall {
   tool: string;
   function: string;
   arguments: unknown[];
+  /** Where the guest passed undefined, which JSON turned into null. */
+  missing: number[];
 }
 
 // The guest is not trusted to name what it calls: the tool and the function
@@ -193,13 +197,7 @@ async function callTool(
 ): Promise<string> {
   let label = "tool call";
   try {
-    const call = JSON.parse(requestText, (key, value: unknown) => {
-      if (key === "__proto__") return undefined;
-      if (isRecord(value) && typeof value.__ref === "string" && references.has(value.__ref)) {
-        return references.get(value.__ref);
-      }
-      return value;
-    }) as ToolCall;
+    const call = parseGuestJson(requestText, references) as ToolCall;
 
     label = `${call.tool}.${call.function}`;
     const tool = tools.get(call.tool);
@@ -209,10 +207,12 @@ async function callTool(
         : undefined;
     if (typeof hostFunction !== "function") throw new Error("no such tool function");
 
-    // JSON has no undefined: a guest's `f(1, undefined)` arrives as null, and
-    // null would defeat a default parameter.
+    if (!Array.isArray(call.arguments) || !Array.isArray(call.missing)) {
+      throw new Error("malformed call");
+    }
+    const missing = new Set(call.missing);
     const value = await hostFunction(
-      ...call.arguments.map((argument) => (argument === null ? undefined : argument)),
+      ...call.arguments.map((argument, index) => (missing.has(index) ? undefined : argument)),
     );
     return `{"ok":true,"value":${JSON.stringify(value, wireReplacer) ?? "null"}}`;
   } catch (error) {
@@ -221,19 +221,56 @@ async function callTool(
   }
 }
 
-function outcome(responseText: string): EvalOutcome {
-  let response:
-    | { ok: true; value?: unknown; bindings: Record<string, unknown> }
-    | { ok: false; error: string };
-  try {
-    response = JSON.parse(responseText);
-  } catch {
-    return { ok: false, error: "evaluation crashed: the sandbox returned a malformed result" };
-  }
+const MALFORMED = "evaluation crashed: the sandbox returned a malformed result";
 
-  if (response.ok) return { ok: true, value: response.value, bindings: response.bindings };
+// The response is built inside the guest, so its shape is checked, and its
+// `__proto__` keys dropped before they reach the application.
+function outcome(responseText: string): EvalOutcome {
+  let response: unknown;
+  try {
+    response = parseGuestJson(responseText);
+  } catch {
+    return { ok: false, error: MALFORMED };
+  }
+  if (!isRecord(response)) return { ok: false, error: MALFORMED };
+
+  if (response.ok === true && isRecord(response.bindings)) {
+    return { ok: true, value: response.value, bindings: response.bindings };
+  }
+  if (response.ok !== false || typeof response.error !== "string") {
+    return { ok: false, error: MALFORMED };
+  }
   if (/out of memory/i.test(response.error)) return { ok: false, error: MEMORY_LIMIT_ERROR };
   return { ok: false, error: response.error };
+}
+
+// Parses what the guest sent, with its `__proto__` keys dropped and each
+// `{ __ref: name }` swapped for the host object of that name. The prelude's
+// own `JSON.stringify` wrote the text, and it spells every key out, so the
+// walk runs only on text that holds one of those keys.
+function parseGuestJson(text: string, references?: ReadonlyMap<string, unknown>): unknown {
+  const parsed: unknown = JSON.parse(text);
+  const swaps = references !== undefined && references.size > 0 && text.includes('"__ref"');
+  if (!swaps && !text.includes('"__proto__"')) return parsed;
+
+  const swapped = (value: unknown): unknown =>
+    swaps && isRecord(value) && typeof value.__ref === "string" && references.has(value.__ref)
+      ? references.get(value.__ref)
+      : value;
+  const root = swapped(parsed);
+  if (root !== parsed) return root;
+  const pending: object[] = typeof parsed === "object" && parsed !== null ? [parsed] : [];
+  for (let next = pending.pop(); next; next = pending.pop()) {
+    const record = next as Record<string, unknown>;
+    if (Object.hasOwn(record, "__proto__")) Reflect.deleteProperty(record, "__proto__");
+    for (const key of Object.keys(record)) {
+      const value = record[key];
+      const replacement = swapped(value);
+      if (replacement !== value) record[key] = replacement;
+      else if (typeof value === "object" && value !== null) pending.push(value);
+    }
+  }
+  return parsed;
 }
 
 // What JSON has no form for: a Map crosses as an object, a Set as an array,

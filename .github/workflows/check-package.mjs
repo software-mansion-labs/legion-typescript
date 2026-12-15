@@ -1,11 +1,12 @@
-// Checks @swmansion/evoca installed from its packed tarball: the core loads
-// and the sandbox calls a tool. Without --peers it also checks that the
-// optional peers are absent, so the core is known to load without them; with
-// --peers, the entry points that need them load too.
+// Checks @swmansion/legion installed from its packed tarball: the core and the
+// Postgres entry point load, and the sandbox calls a tool. Without --peers it
+// also checks that the optional peers are absent, so they are known to load
+// without them; with --peers, the MCP entry point loads too, and agents on
+// Anthropic and Google models start. Nothing here asks a model.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { defineTool, javascriptSandbox } from "@swmansion/evoca";
+import { defineAgent, defineTool, javascriptSandbox, start } from "@swmansion/legion";
 
 const require = createRequire(import.meta.url);
 const withPeers = process.argv.includes("--peers");
@@ -29,15 +30,22 @@ const outcome = await javascriptSandbox.execute({
 assert.equal(outcome.ok, true, outcome.error);
 assert.equal(outcome.value, 42);
 
+// PostgresStore takes the application's pool, so it needs no pg of its own.
+assert.equal(typeof (await import("@swmansion/legion/postgres")).PostgresStore, "function");
+
+const startOn = (model) =>
+  start(defineAgent({ name: `${model.split(":")[0]}Agent`, description: "Checks its model.", model }));
+
 if (withPeers) {
-  assert.equal(typeof (await import("@swmansion/evoca/mcp")).createMcpServer, "function");
-  assert.equal(typeof (await import("@swmansion/evoca/postgres")).PostgresStore, "function");
+  assert.equal(typeof (await import("@swmansion/legion/mcp")).createMcpServer, "function");
+  for (const model of ["anthropic:claude-x", "google:gemini-x"]) await (await startOn(model)).stop();
 } else {
-  for (const peer of ["pg", "@modelcontextprotocol/sdk"]) {
-    const manifest = new URL(`node_modules/${peer}/package.json`, import.meta.url);
-    assert.equal(existsSync(manifest), false, `${peer} is installed`);
+  for (const absent of ["pg", "@modelcontextprotocol/sdk", "@ai-sdk/anthropic", "@ai-sdk/google"]) {
+    const manifest = new URL(`node_modules/${absent}/package.json`, import.meta.url);
+    assert.equal(existsSync(manifest), false, `${absent} is installed`);
   }
+  await assert.rejects(startOn("anthropic:claude-x"), /install @ai-sdk\/anthropic/);
 }
 
-const { version } = require("@swmansion/evoca/package.json");
-console.log(`@swmansion/evoca ${version}: checked ${withPeers ? "with" : "without"} its optional peers`);
+const { version } = require("@swmansion/legion/package.json");
+console.log(`@swmansion/legion ${version}: checked ${withPeers ? "with" : "without"} its optional peers`);

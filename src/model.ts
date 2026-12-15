@@ -17,7 +17,7 @@ export interface ModelResponse {
   usage?: Readonly<Record<string, unknown>>;
 }
 
-/** Answers a request for a structured object. The whole of what Evoca needs from a model. */
+/** Answers a request for a structured object. The whole of what Legion needs from a model. */
 export type ModelFunction = (request: ModelRequest) => Promise<ModelResponse>;
 
 /**
@@ -32,8 +32,10 @@ const providers = new Map<string, Provider>();
 
 /**
  * Makes `name:model` strings resolve to `provider(model)`. Providers that
- * ship as `@ai-sdk/<name>` need no registration - the package is loaded on
- * first use.
+ * ship as `@ai-sdk/<name>` need no registration where Legion can import the
+ * package, loaded on first use: `@ai-sdk/openai` comes with Legion, and
+ * `@ai-sdk/anthropic` and `@ai-sdk/google` are its optional peers. Where
+ * Legion cannot import another, as under pnpm with `hoist=false`, register it.
  */
 export function registerProvider(name: string, provider: Provider): void {
   providers.set(name, provider);
@@ -74,6 +76,33 @@ export async function generateObject(
   return { object: result.toolCalls[0]?.input, usage: { ...result.usage } };
 }
 
+/**
+ * Loads the provider of a `provider:model` string, so that a typo or a
+ * provider package that is not installed fails when an agent starts.
+ */
+export async function checkModel(model: ModelReference): Promise<void> {
+  if (typeof model === "string") await languageModelFor(model);
+}
+
+const SETUP_ERRORS = new Set([
+  "AI_LoadAPIKeyError",
+  "AI_LoadSettingError",
+  "AI_NoSuchModelError",
+  "AI_UnsupportedModelVersionError",
+]);
+
+/**
+ * Whether a model request failed on the application's setup before it was
+ * sent - no API key or a required setting, a model the provider package
+ * does not have, a provider package built for another AI SDK - which asking
+ * again cannot fix. What the provider answers, a refused key included, is
+ * a failed request like any other.
+ */
+export function isConfigurationError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  return SETUP_ERRORS.has((error as { name?: unknown }).name as string);
+}
+
 async function languageModelFor(reference: string): Promise<Exclude<LanguageModel, string>> {
   const separator = reference.indexOf(":");
   if (separator <= 0 || separator === reference.length - 1) {
@@ -99,6 +128,9 @@ async function importProvider(name: string): Promise<Provider> {
   // Spelled out so a bundler includes the provider of the default model.
   if (name === "openai") return (await import("@ai-sdk/openai")).openai;
 
+  // Not spelled out, so a bundler leaves out providers the application did
+  // not install. The optional peers resolve from here under any package
+  // manager, since it links a peer the application installed to Legion.
   const packageName = `@ai-sdk/${name}`;
   let exported: Record<string, unknown>;
   try {

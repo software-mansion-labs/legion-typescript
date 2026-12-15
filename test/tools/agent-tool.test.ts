@@ -216,6 +216,12 @@ describe("parallel", () => {
     expect(resultValue(text)).toEqual({ status: "ok", result: ["turn 1", "turn 1"] });
   });
 
+  test("a null timeout is no timeout", async () => {
+    const agent = await owner();
+    const text = textOf(await agent.eval('return AgentTool.parallel([[ChildAgent, "a"]], null)'));
+    expect(resultValue(text)).toEqual({ status: "ok", result: ["turn 1"] });
+  });
+
   test("refuses more tasks than maxSubAgents, before starting any", async () => {
     const store = new RecordingStore();
     const agent = await owner(OwnerAgent, { maxSubAgents: 2, store, agentId: uniqueId() });
@@ -263,6 +269,13 @@ describe("long-lived sub-agents", () => {
       `),
     );
     expect(text).toContain("turn 3");
+  });
+
+  test("start with a null task casts nothing", async () => {
+    const agent = await owner();
+    await agent.eval("writer = (await AgentTool.start(ChildAgent, null)).id");
+    await sleep(50);
+    expect(agent.children[0]?.messages.filter((entry) => entry.type === "user")).toEqual([]);
   });
 
   test("a start past maxSubAgents is refused, and stop frees a slot", async () => {
@@ -342,16 +355,38 @@ describe("long-lived sub-agents", () => {
     expect(agent.children).toEqual([]);
   });
 
-  test("a sub-agent outlives an evaluation killed at sandboxTimeout", async () => {
-    const agent = await owner(OwnerAgent, { sandboxTimeout: 150 });
-    const result = await agent.eval(
+  test("the sub-agents of an evaluation that fails stop with it, killed at sandboxTimeout or not", async () => {
+    const agent = await owner(ConversationOwnerAgent, { sandboxTimeout: 150, maxSubAgents: 2 });
+    await agent.eval("kept = (await AgentTool.start(ChildAgent)).id");
+    const [kept] = agent.children;
+
+    const timedOut = await agent.eval(
       "child = (await AgentTool.start(ChildAgent)).id; while (true) {}",
     );
+    expect(timedOut.status).toBe("error");
+    expect(agent.children).toEqual([kept]);
 
-    expect(result.status).toBe("error");
-    await sleep(100);
-    expect(agent.children).toHaveLength(1);
-    expect(agent.children[0]?.running).toBe(true);
+    const failed = await agent.eval(
+      'child = (await AgentTool.start(ChildAgent)).id; throw new Error("oops")',
+    );
+    expect(textOf(failed)).toContain("oops");
+    expect(agent.children).toEqual([kept]);
+    expect(kept?.running).toBe(true);
+    expect(textOf(await agent.eval('return AgentTool.call(ChildAgent, "one-off")'))).toContain(
+      "turn 1",
+    );
+  });
+
+  test("a failed evaluation of a turn stops its sub-agents, so the turn's next one can start more", async () => {
+    const model = scriptedModel([
+      evalAndContinue('a = (await AgentTool.start(ChildAgent)).id; throw new Error("oops")'),
+      evalAndComplete('return AgentTool.call(ChildAgent, "one-off")'),
+    ]);
+    const agent = await owner(ConversationOwnerAgent, { model, maxSubAgents: 1 });
+
+    const result = await agent.call("delegate");
+    expect(result).toMatchObject({ status: "ok", result: { status: "ok", result: "turn 1" } });
+    expect(agent.children).toEqual([]);
   });
 
   test("only the owner reaches a sub-agent, which stops with it even mid-turn", async () => {
@@ -405,6 +440,125 @@ describe("long-lived sub-agents", () => {
     });
     expect(agent.children).toEqual([]);
     expect((await store.list(10)).map((row) => row.agentId)).toEqual([ownerId]);
+  });
+});
+
+describe("the sub-agent budget", () => {
+  // Store reads take a while, as with Postgres, so concurrent starts overlap.
+  class SlowStore extends MemoryStore {
+    constructor(readonly delay: number) {
+      super();
+    }
+
+    override async get(agentId: string) {
+      await sleep(this.delay);
+      return super.get(agentId);
+    }
+  }
+
+  const busy = { now: 0, peak: 0 };
+  const BusyChildAgent = defineAgent({
+    name: "BudgetChildAgent",
+    description: "Takes a while.",
+    model: async () => {
+      busy.now++;
+      busy.peak = Math.max(busy.peak, busy.now);
+      await sleep(50);
+      busy.now--;
+      return { object: returns("done") };
+    },
+  });
+  const WaitingChildAgent = defineAgent({
+    name: "WaitingChildAgent",
+    description: "Waits until stopped.",
+    model: (request) =>
+      new Promise((_resolve, reject) =>
+        request.signal?.addEventListener("abort", () => reject(request.signal?.reason)),
+      ),
+  });
+  const BudgetOwnerAgent = defineAgent({
+    name: "BudgetOwnerAgent",
+    description: "Delegates a lot.",
+    tools: [agentTool({ agents: [ChildAgent, BusyChildAgent, WaitingChildAgent] })],
+    bindingScope: "conversation",
+    maxSubAgents: 2,
+  });
+  const statuses = `(outcomes) => outcomes.map((outcome) => outcome.status === "fulfilled" ? "ok" : outcome.reason.message).sort()`;
+
+  beforeEach(() => {
+    busy.now = 0;
+    busy.peak = 0;
+  });
+
+  test("starts racing for the last slots cannot run more than maxSubAgents", async () => {
+    const agent = await owner(BudgetOwnerAgent, { store: new SlowStore(5) });
+    const text = textOf(
+      await agent.eval(
+        `return (${statuses})(await Promise.allSettled(Array.from({ length: 8 }, () => AgentTool.start(ChildAgent))))`,
+      ),
+    );
+
+    const outcomes = resultValue(text) as string[];
+    expect(outcomes.filter((outcome) => outcome === "ok")).toHaveLength(2);
+    expect(
+      outcomes.filter((outcome) => outcome.includes("already runs 2 sub-agents")),
+    ).toHaveLength(6);
+    expect(agent.children).toHaveLength(2);
+  });
+
+  test("one-shot calls and parallel tasks count against maxSubAgents while they run", async () => {
+    const agent = await owner(BudgetOwnerAgent);
+    const text = textOf(
+      await agent.eval(
+        `return (${statuses})(await Promise.allSettled(Array.from({ length: 6 }, () => AgentTool.call(BudgetChildAgent, "go"))))`,
+      ),
+    );
+    const outcomes = resultValue(text) as string[];
+    expect(outcomes.filter((outcome) => outcome === "ok")).toHaveLength(2);
+    expect(busy.peak).toBe(2);
+
+    await agent.eval("kept = (await AgentTool.start(ChildAgent)).id");
+    expect(
+      textOf(await agent.eval('return AgentTool.parallel([[ChildAgent, "a"], [ChildAgent, "b"]])')),
+    ).toContain("already runs 1 sub-agents and may run 2 at once");
+    expect(
+      resultValue(textOf(await agent.eval('return AgentTool.call(ChildAgent, "one more")'))),
+    ).toEqual({ status: "ok", result: "turn 1" });
+  });
+
+  test("a sub-agent whose start ends after the evaluation that asked for it is stopped", async () => {
+    const store = new SlowStore(150);
+    const agent = await owner(BudgetOwnerAgent, { store });
+    expect(textOf(await agent.eval("AgentTool.start(ChildAgent); return 1"))).toContain("1");
+
+    await eventually(async () => (await store.list(10)).some((row) => row.agent === "ChildAgent"));
+    const child = (await store.list(10)).find((row) => row.agent === "ChildAgent");
+    await eventually(() => lookup(child?.agentId as string) === undefined);
+    expect(agent.children).toEqual([]);
+  });
+
+  test("a long-lived sub-agent takes only a few queued messages", async () => {
+    const agent = await owner(BudgetOwnerAgent);
+    const text = textOf(
+      await agent.eval(`
+        const waiting = (await AgentTool.start(WaitingChildAgent)).id;
+        let sent = 0;
+        try {
+          for (let index = 0; index < 50; index++) {
+            await AgentTool.cast(waiting, "message " + index);
+            sent++;
+          }
+        } catch (error) {
+          return [sent, error.message];
+        }
+        return [sent];
+      `),
+    );
+
+    const [sent, error] = resultValue(text) as [number, string];
+    expect(sent).toBe(11);
+    expect(error).toContain("already has 10 messages waiting");
+    expect(agent.children[0]?.queued).toBe(10);
   });
 });
 

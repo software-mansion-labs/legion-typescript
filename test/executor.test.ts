@@ -436,6 +436,38 @@ describe("structured output", () => {
     });
   });
 
+  test("an eval_and_complete result that does not match the schema goes back to the model", async () => {
+    const model = scriptedModel([
+      evalAndComplete("return 2"),
+      evalAndComplete("return { summary: 'fine', score: 'high' }"),
+      evalAndComplete("return { summary: 'fine', score: 9, sections: [{ title: 'one' }] }"),
+    ]);
+    expect(await execute(ReportAgent, "report", { model })).toEqual({
+      status: "ok",
+      result: { summary: "fine", score: 9, sections: [{ title: "one" }] },
+    });
+    expect(model.told[1]).toContain("the result must be object, got 2");
+    expect(model.told[2]).toContain('the result.score must be number, got "high"');
+    expect(model.told[2]).toContain("without repeating what the code already did");
+  });
+
+  test("an eval_and_complete result may be null, or anything for an agent with no schema", async () => {
+    expect(
+      await execute(ReportAgent, "report", { model: scriptedModel([evalAndComplete("null")]) }),
+    ).toEqual({ status: "ok", result: null });
+    expect(
+      await execute(MathAgent, "add", { model: scriptedModel([evalAndComplete("[1, 2]")]) }),
+    ).toEqual({ status: "ok", result: [1, 2] });
+  });
+
+  test("a result that keeps failing the schema cancels the turn like any failure", async () => {
+    const model = scriptedModel([evalAndComplete("return 2"), evalAndComplete("return 3")]);
+    expect(await execute(ReportAgent, "report", { model, maxRetries: 1 })).toEqual({
+      status: "cancel",
+      reason: "reached_max_retries",
+    });
+  });
+
   test("closes every object of the result schema to additional properties", () => {
     const schema = actionSchema(ReportAgent, javascriptSandbox) as {
       properties: { result: Record<string, any> };

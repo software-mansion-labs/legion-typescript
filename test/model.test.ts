@@ -1,8 +1,19 @@
+import { readFileSync } from "node:fs";
+import { createOpenAI } from "@ai-sdk/openai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, test } from "vitest";
-import { defineAgent, execute, image, imageUrl, registerProvider, text } from "../src/index.js";
+import {
+  defineAgent,
+  execute,
+  image,
+  imageUrl,
+  lookup,
+  registerProvider,
+  start,
+  text,
+} from "../src/index.js";
 import { message } from "../src/messages.js";
-import { generateObject } from "../src/model.js";
+import { checkModel, generateObject } from "../src/model.js";
 import { returns } from "./support/scripted-model.js";
 
 function mockModel(objects: unknown[]) {
@@ -124,6 +135,100 @@ describe("AI SDK models", () => {
   });
 });
 
+describe("configuration errors", () => {
+  // Asking the model again cannot fix them, so they fail the start or the
+  // call with their cause instead of ending as a bare reached_max_retries.
+  test("a model string that names no model or no installed provider fails the start", async () => {
+    const Misspelled = defineAgent({ name: "Misspelled", description: "x", model: "gpt-5" });
+    await expect(start(Misspelled, { agentId: undefined })).rejects.toThrow(
+      'expected model to be a "provider:model" string, got: "gpt-5"',
+    );
+    const Uninstalled = defineAgent({
+      name: "Uninstalled",
+      description: "x",
+      model: "nonexistent-provider:large",
+    });
+    await expect(execute(Uninstalled, "hi")).rejects.toThrow(
+      'the model provider "nonexistent-provider" is not available',
+    );
+  });
+
+  test("a missing API key fails the call instead of being retried", async () => {
+    const saved = process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    const requests: unknown[] = [];
+    const provider = createOpenAI({
+      fetch: async (...parameters) => {
+        requests.push(parameters);
+        throw new Error("no network in the offline suite");
+      },
+    });
+    try {
+      const Keyless = defineAgent({
+        name: "Keyless",
+        description: "x",
+        model: provider("gpt-5.6-luna"),
+        maxRetries: 3,
+      });
+      await expect(execute(Keyless, "hi")).rejects.toThrow(/API key is missing/);
+      expect(requests).toEqual([]);
+    } finally {
+      if (saved !== undefined) process.env.OPENAI_API_KEY = saved;
+    }
+  });
+
+  test("a key or a model the provider refuses is a failed request, asked again like any other", async () => {
+    let requests = 0;
+    const refusing = new MockLanguageModelV4({
+      doGenerate: async () => {
+        requests++;
+        throw Object.assign(new Error("Incorrect API key provided"), {
+          name: "AI_APICallError",
+          statusCode: 401,
+        });
+      },
+    });
+    const Refused = defineAgent({
+      name: "Refused",
+      description: "x",
+      model: refusing,
+      maxRetries: 2,
+    });
+    const agent = await start(Refused);
+    try {
+      expect(await agent.call("hi")).toEqual({ status: "cancel", reason: "reached_max_retries" });
+      expect(requests).toBe(3);
+      expect(lookup(agent.id)).toBe(agent);
+    } finally {
+      await agent.stop();
+    }
+  });
+
+  test("a missing provider setting, or a provider built for another AI SDK, fails the call", async () => {
+    let requests = 0;
+    const unset = new MockLanguageModelV4({
+      doGenerate: async () => {
+        requests++;
+        throw Object.assign(new Error("Azure OpenAI resource name setting is missing"), {
+          name: "AI_LoadSettingError",
+        });
+      },
+    });
+    const Unset = defineAgent({ name: "Unset", description: "x", model: unset, maxRetries: 3 });
+    await expect(execute(Unset, "hi")).rejects.toThrow("resource name setting is missing");
+    expect(requests).toBe(1);
+
+    const legacy = { specificationVersion: "v1", provider: "legacy", modelId: "old" };
+    const Legacy = defineAgent({
+      name: "Legacy",
+      description: "x",
+      model: legacy as unknown as MockLanguageModelV4,
+      maxRetries: 3,
+    });
+    await expect(execute(Legacy, "hi")).rejects.toThrow("Unsupported model version v1");
+  });
+});
+
 describe("provider:model strings", () => {
   test("resolve through a registered provider", async () => {
     const asked: string[] = [];
@@ -138,6 +243,17 @@ describe("provider:model strings", () => {
     });
     expect(response.object).toEqual({ answer: "registered" });
     expect(asked).toEqual(["small-1:preview"]);
+  });
+
+  test("the optional peers resolve from Legion: Anthropic and Google", async () => {
+    await expect(checkModel("anthropic:claude-x")).resolves.toBeUndefined();
+    await expect(checkModel("google:gemini-x")).resolves.toBeUndefined();
+
+    const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    for (const name of ["@ai-sdk/anthropic", "@ai-sdk/google"]) {
+      expect(manifest.peerDependencies[name]).toBe("^4.0.0");
+      expect(manifest.peerDependenciesMeta[name]).toEqual({ optional: true });
+    }
   });
 
   test("a provider that is neither registered nor installed says what to do", async () => {

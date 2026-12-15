@@ -20,9 +20,9 @@ export interface AgentConfig {
    * request itself. Default `"openai:gpt-5.6-luna"`.
    */
   model: ModelReference;
-  /** Runs the code the agent writes. Default: the Lua sandbox. */
+  /** Runs the code the agent writes. Default: the JavaScript sandbox, `javascriptSandbox`. */
   sandbox: Sandbox | undefined;
-  /** Successful execution steps per turn. Default 10. */
+  /** Successful execution steps per turn, at least 1. Default 10. */
   maxIterations: number;
   /** Consecutive failures before a turn gives up. Default 3. */
   maxRetries: number;
@@ -46,9 +46,9 @@ export interface AgentConfig {
   maxBindingsBytes: number;
   /** Milliseconds without a call after which the agent stops. Default `Infinity`. */
   idleTimeout: number;
-  /** Long-lived sub-agents this agent may run at once, and tasks per `AgentTool.parallel`. Default 10. */
+  /** Sub-agents this agent may run at once: long-lived ones, and `AgentTool` tasks under way. Default 10. */
   maxSubAgents: number;
-  /** Milliseconds without a message after which such a sub-agent stops. Default thirty minutes. */
+  /** Milliseconds without a message after which a long-lived sub-agent stops. Default thirty minutes. */
   subAgentIdleTimeout: number;
   /**
    * `"inline"` embeds every tool's description in the system prompt,
@@ -74,6 +74,25 @@ export interface Configuration extends Partial<AgentConfig> {
   rateLimit?: { limiter?: RateLimiter; defaultPolicy?: Policy };
   /** Where warnings go. Default `console`. */
   logger?: Logger;
+  /**
+   * Evaluations the process runs at once. Others wait for a slot, and the
+   * wait counts against their `sandboxTimeout`. Each one can hold
+   * `sandboxMaxMemory` in its guest and twice that in its worker, and the
+   * evaluations its sub-agents run meanwhile share its slot, which stays
+   * taken until the last of them ends: up to 1 + `maxSubAgents` +
+   * `maxSubAgents`^2 sandboxes a slot when sub-agents delegate in turn. So
+   * lower this where memory is tight. Default: the CPUs,
+   * `os.availableParallelism()`.
+   */
+  maxConcurrentEvaluations?: number;
+  /**
+   * Of those, the evaluations one principal - the MCP server's `principal`
+   * of a call - runs at once. Its others wait for one of its own to end, so
+   * one caller cannot hold every slot while other callers' evaluations time
+   * out. Calls without a principal, as without authentication, have no cap
+   * of their own. Default: half of `maxConcurrentEvaluations`, at least 1.
+   */
+  maxEvaluationsPerPrincipal?: number;
 }
 
 export const DEFAULT_MODEL = "openai:gpt-5.6-luna";
@@ -105,6 +124,12 @@ let configuration: Configuration = {};
  * Agents read it when they start.
  */
 export function configure(next: Configuration): void {
+  if (next.maxConcurrentEvaluations !== undefined) {
+    checkLimit("maxConcurrentEvaluations", next.maxConcurrentEvaluations, 1);
+  }
+  if (next.maxEvaluationsPerPrincipal !== undefined) {
+    checkLimit("maxEvaluationsPerPrincipal", next.maxEvaluationsPerPrincipal, 1);
+  }
   configuration = { ...next };
 }
 
@@ -143,6 +168,8 @@ export function resolveConfig(
   }
 
   for (const key of POSITIVE_LIMITS) checkLimit(key, merged[key], 1);
+  checkLimit("maxIterations", merged.maxIterations, 1);
+  checkLimit("maxRetries", merged.maxRetries, 0);
   checkLimit("maxSubAgents", merged.maxSubAgents, 0);
   if (!["iteration", "turn", "conversation"].includes(merged.bindingScope)) {
     throw new TypeError(
@@ -178,5 +205,5 @@ export function warnUnknownKeys(options: object, known: readonly string[]): void
   const unknown = Object.keys(options).filter(
     (key) => !CONFIG_KEYS.has(key) && !known.includes(key),
   );
-  if (unknown.length > 0) logger().warn(`Unknown Evoca options: ${unknown.join(", ")}`);
+  if (unknown.length > 0) logger().warn(`Unknown Legion options: ${unknown.join(", ")}`);
 }

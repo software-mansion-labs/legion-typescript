@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
+  AgentStoppedError,
+  ClaimedElsewhereError,
   configure,
   defineAgent,
+  execute,
   lookup,
+  MemoryRateLimiter,
+  MemoryStore,
   type Message,
   type RunningAgent,
   recover,
@@ -10,7 +15,9 @@ import {
   resume,
   type StorePayload,
   start,
+  Vault,
 } from "../src/index.js";
+import { liveAgent } from "../src/registry.js";
 import {
   evalAndComplete,
   evalAndContinue,
@@ -18,8 +25,15 @@ import {
   type ScriptedModel,
   scriptedModel,
 } from "./support/scripted-model.js";
-import { eventually, RecordingStore, ScriptedLimiter, sleep, uniqueId } from "./support/stores.js";
-import { MathTool } from "./support/tools.js";
+import {
+  ClaimingStore,
+  eventually,
+  RecordingStore,
+  ScriptedLimiter,
+  sleep,
+  uniqueId,
+} from "./support/stores.js";
+import { MathTool, SlowTool } from "./support/tools.js";
 
 // The model an agent definition runs on is fixed when it is defined, and a
 // resumed conversation finds its agent by name: tests swap the script here.
@@ -28,6 +42,12 @@ const RecoverableAgent = defineAgent({
   name: "RecoverableAgent",
   description: "Can be interrupted.",
   tools: [MathTool],
+  model: (request) => script(request),
+});
+const SlowRecoverableAgent = defineAgent({
+  name: "SlowRecoverableAgent",
+  description: "Waits.",
+  tools: [SlowTool],
   model: (request) => script(request),
 });
 const OtherRecoverableAgent = defineAgent({
@@ -52,13 +72,15 @@ const evalResult = (content: string): Message => ({
 });
 
 const warnings: string[] = [];
+const infos: string[] = [];
 const running: RunningAgent[] = [];
 
 beforeEach(() => {
   warnings.length = 0;
+  infos.length = 0;
   configure({
     logger: {
-      info() {},
+      info: (text) => void infos.push(text),
       warn: (text) => void warnings.push(text),
       error: (text) => void warnings.push(text),
     },
@@ -97,6 +119,87 @@ async function interrupted(
 }
 
 describe("resume", () => {
+  test("does not run again a call its caller gave up on", async () => {
+    const store = new RecordingStore();
+    script = scriptedModel([
+      (request: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) =>
+          request.signal?.addEventListener("abort", () => reject(request.signal?.reason)),
+        ),
+    ]);
+    const agent = await start(RecoverableAgent, { store, agentId: uniqueId() });
+    await expect(agent.call("email the board", { timeout: 100 })).rejects.toThrow();
+    await agent.stop();
+    expect((await store.get(agent.id))?.status).toBe("idle");
+
+    script = scriptedModel([]);
+    const resumed = (await resume(agent.id, { store })) as RunningAgent;
+    running.push(resumed);
+    await sleep(50);
+    expect(script.requests).toHaveLength(0);
+  });
+
+  test("the next turn after a cancelled one reads that it was cancelled", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    script = scriptedModel([
+      evalAndContinue("x = 1"),
+      (request: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) =>
+          request.signal?.addEventListener("abort", () => reject(request.signal?.reason)),
+        ),
+    ]);
+    const agent = await start(RecoverableAgent, { store, agentId: uniqueId() });
+    await expect(agent.call("email the board", { timeout: 200 })).rejects.toThrow();
+    await agent.stop();
+
+    script = scriptedModel([returns("done")]);
+    const resumed = (await resume(agent.id, { store })) as RunningAgent;
+    running.push(resumed);
+    expect(await resumed.call("what is new?")).toEqual({ status: "ok", result: "done" });
+    expect(script.requests).toHaveLength(1);
+    expect(
+      script.requests[0]?.messages.slice(1).map((entry) => [entry.type, entry.content]),
+    ).toEqual([
+      ["user", "email the board"],
+      ["assistant", expect.stringContaining("x = 1")],
+      ["eval_result", expect.stringContaining("Code executed successfully")],
+      [
+        "error",
+        "This request was cancelled before it finished. Do not continue it unless you are asked again.",
+      ],
+      ["user", "what is new?"],
+    ]);
+  });
+
+  test("an evaluation that marks a cancelled turn's row running leaves nothing to recover", async () => {
+    const store = new MemoryStore();
+    const rateLimit = {
+      limiter: new MemoryRateLimiter({ store }),
+      rules: [{ identity: { user: "ada" }, policy: { windowMs: 60_000, maxRunningAgents: 1 } }],
+    };
+    script = scriptedModel([
+      (request: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) =>
+          request.signal?.addEventListener("abort", () => reject(request.signal?.reason)),
+        ),
+    ]);
+    const agent = await start(SlowRecoverableAgent, { store, agentId: uniqueId(), rateLimit });
+    running.push(agent as RunningAgent);
+    await expect(agent.call("email the board", { timeout: 100 })).rejects.toThrow();
+
+    const evaluating = agent.eval("return SlowTool.wait(200)");
+    await eventually(async () => (await store.get(agent.id))?.status === "running");
+    // The process dies here: another one boots on what the store holds. A
+    // copy under another id, since this process still runs the agent.
+    const afterCrash = new MemoryStore();
+    const row = (await store.get(agent.id)) as StorePayload;
+    await afterCrash.save({ ...row, agentId: uniqueId("after-crash") });
+    script = scriptedModel([]);
+    expect(await recoverInterrupted({ stores: [afterCrash], scanLimit: 10 })).toEqual([]);
+    expect(script.requests).toHaveLength(0);
+    expect((await evaluating).status).toBe("ok");
+  });
+
   test("returns the live agent while one owns the id", async () => {
     const store = new RecordingStore();
     const agent = await start(RecoverableAgent, { store, agentId: uniqueId() });
@@ -126,8 +229,11 @@ describe("resume", () => {
 
     const resumed = (await resume(agentId, { store })) as RunningAgent;
     running.push(resumed);
-    await eventually(async () => (await store.get(agentId))?.status === "idle");
+    await eventually(
+      async () => (await store.get(agentId))?.conversationState?.executorState === null,
+    );
 
+    expect((await store.get(agentId))?.status).toBe("idle");
     expect(script.requests).toHaveLength(1);
     expect(script.requests[0]?.messages.map((entry) => entry.type)).toEqual([
       "system",
@@ -195,8 +301,13 @@ describe("resume", () => {
 
     await store.save({ agentId: "orphan", agent: "AgentThatWasNeverDefined", status: "idle" });
     expect(await resume("orphan", { store })).toBeUndefined();
+    expect(warnings).toEqual([
+      'The conversation stored under "orphan" names the agent "AgentThatWasNeverDefined", ' +
+        "which no module imported so far defines",
+    ]);
     await store.save({ agentId: "anonymous", status: "idle" });
     expect(await resume("anonymous", { store })).toBeUndefined();
+    expect(warnings).toHaveLength(1);
   });
 
   test("resume and recover name themselves when no store is available, and check the id", async () => {
@@ -281,6 +392,61 @@ describe("recover", () => {
     expect(script.requests).toHaveLength(0);
   });
 
+  test("a normal start over a crashed run ends that turn, so nothing finishes it later", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const agentId = await interrupted(store);
+    script = scriptedModel([]);
+
+    const agent = await start(RecoverableAgent, { store, agentId });
+    running.push(agent as RunningAgent);
+    const row = await store.get(agentId);
+    expect(row?.status).toBe("idle");
+    expect(row?.conversationState?.executorState).toBeNull();
+    expect(row?.conversationState?.messages.map((entry) => entry.type)).toEqual([
+      "user",
+      "assistant",
+      "eval_result",
+      "error",
+    ]);
+    expect(row?.conversationState?.messages.at(-1)?.content).toBe(
+      "This request was interrupted before it finished. Do not continue it unless you are asked again.",
+    );
+    await agent.stop();
+
+    expect(await recoverInterrupted({ stores: [store], scanLimit: 10 })).toEqual([]);
+    expect(script.requests).toHaveLength(0);
+  });
+
+  test("a run that was killed, or whose start signal aborted, is not finished at the next boot", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const hang = (request: { signal?: AbortSignal }) =>
+      new Promise((_resolve, reject) =>
+        request.signal?.addEventListener("abort", () => reject(request.signal?.reason)),
+      );
+    script = scriptedModel([evalAndContinue("x = 1"), hang, hang]);
+
+    const killed = await start(RecoverableAgent, { store, agentId: uniqueId() });
+    const turn = killed.call("deploy");
+    await eventually(() => script.requests.length === 2);
+    killed.kill();
+    await turn.catch(() => {});
+    await killed.stopped;
+
+    const controller = new AbortController();
+    const pending = execute(RecoverableAgent, "email the board", {
+      store,
+      agentId: uniqueId(),
+      signal: controller.signal,
+    });
+    await eventually(() => script.requests.length === 3);
+    controller.abort(new Error("client disconnected"));
+    await expect(pending).rejects.toThrow("client disconnected");
+
+    script = scriptedModel([]);
+    expect(await recoverInterrupted({ stores: [store], scanLimit: 10 })).toEqual([]);
+    expect(script.requests).toHaveLength(0);
+  });
+
   test("says already_running while a live agent owns the id", async () => {
     const store = new RecordingStore({ persistenceFrequency: "step" });
     const agentId = await interrupted(store);
@@ -352,6 +518,237 @@ describe("recoverInterrupted", () => {
     expect((await store.get(idle))?.conversationState?.executorState).not.toBeNull();
     expect((await store.get(child))?.status).toBe("running");
     expect((await store.get(outsideDriven))?.status).toBe("running");
+  });
+
+  test("an interrupted run of an agent no module defines is skipped with a warning", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const agentId = await interrupted(store, { agent: "AgentThatWasNeverDefined" });
+
+    expect(await recoverInterrupted({ stores: [store], scanLimit: 10 })).toEqual([]);
+    expect(warnings).toEqual([
+      `The conversation stored under ${JSON.stringify(agentId)} names the agent ` +
+        '"AgentThatWasNeverDefined", which no module imported so far defines',
+    ]);
+    expect((await store.get(agentId))?.status).toBe("running");
+  });
+
+  test("each recovered agent starts with the options its saved row maps to", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const agentId = await interrupted(store, { rateLimitMetadata: { user: "ada" } });
+    let actingFor: unknown;
+    script = Object.assign(
+      async () => {
+        actingFor = Vault.get("currentUser");
+        return { object: returns("finished") };
+      },
+      { requests: [], told: [] },
+    ) as unknown as ScriptedModel;
+
+    const seen: unknown[] = [];
+    const recovered = await recoverInterrupted({
+      stores: [store],
+      scanLimit: 10,
+      startOptions: (stored) => {
+        seen.push(stored.agentId);
+        return { vault: { currentUser: stored.rateLimitMetadata?.user } };
+      },
+    });
+    expect(recovered).toEqual([agentId]);
+    expect(seen).toEqual([agentId]);
+    expect(actingFor).toBe("ada");
+  });
+
+  test("one recovery that fails is logged, and the others are still recovered", async () => {
+    class FlakyStore extends RecordingStore {
+      broken = "";
+      override async save(payload: StorePayload): Promise<void> {
+        if (payload.agentId === this.broken && payload.agent) throw new Error("connection reset");
+        await super.save(payload);
+      }
+    }
+    const store = new FlakyStore({ persistenceFrequency: "step" });
+    const ids = [await interrupted(store), await interrupted(store), await interrupted(store)];
+    store.broken = ids[1] as string;
+    script = scriptedModel([returns("one"), returns("two")]);
+
+    const recovered = await recoverInterrupted({ stores: [store], scanLimit: 10, concurrency: 1 });
+    expect(recovered.sort()).toEqual([ids[0], ids[2]].sort());
+    expect(warnings).toEqual([expect.stringContaining(`Recovering the agent ${ids[1]} failed`)]);
+  });
+
+  test("a turn another process holds is left to it, and a start under its id fails", async () => {
+    const store = new ClaimingStore({ persistenceFrequency: "step" });
+    const agentId = await interrupted(store);
+    store.heldElsewhere.add(agentId);
+    script = scriptedModel([]);
+
+    expect(await recoverInterrupted({ stores: [store], scanLimit: 10 })).toEqual([]);
+    expect(await recover(agentId, { store })).toBe("already_running");
+    expect(infos).toContainEqual(expect.stringContaining(`Recovery skips the agent ${agentId}`));
+    await expect(resume(agentId, { store })).rejects.toBeInstanceOf(ClaimedElsewhereError);
+    await expect(start(RecoverableAgent, { store, agentId })).rejects.toThrow(
+      "another process is running a turn of this conversation",
+    );
+    expect(lookup(agentId)).toBeUndefined();
+    expect(script.requests).toHaveLength(0);
+    expect(store.saves).toEqual([]);
+    expect((await store.get(agentId))?.status).toBe("running");
+
+    store.heldElsewhere.clear();
+    script = scriptedModel([returns("finished")]);
+    expect(await recoverInterrupted({ stores: [store], scanLimit: 10 })).toEqual([agentId]);
+    expect(store.held).toEqual(new Map());
+  });
+
+  test("a start claims the id while it reads and saves the row, and a turn while it runs", async () => {
+    const store = new ClaimingStore();
+    let held: number | undefined;
+    script = scriptedModel([
+      () => {
+        held = store.held.get(agentId);
+        return returns("hi");
+      },
+    ]);
+    const agentId = uniqueId();
+    const agent = await start(RecoverableAgent, { store, agentId });
+    running.push(agent as RunningAgent);
+    expect(store.claims).toEqual([agentId]);
+    expect(store.held).toEqual(new Map());
+
+    await agent.call("hello");
+    expect(held).toBe(1);
+    await agent.eval("return 1");
+    expect(store.claims).toEqual([agentId, agentId]);
+    expect(store.held).toEqual(new Map());
+
+    store.heldElsewhere.add(agentId);
+    store.saves.length = 0;
+    await expect(agent.call("again")).rejects.toBeInstanceOf(ClaimedElsewhereError);
+    expect(agent.messages.map((entry) => entry.content)).not.toContain("again");
+    expect(store.saves).toEqual([]);
+    expect(await agent.eval("return 2")).toMatchObject({ status: "ok" });
+  });
+
+  test("a start that fails after its claim leaves the row as it found it", async () => {
+    class FlakyStore extends ClaimingStore {
+      failOnce = new Set<string>();
+      override async save(payload: StorePayload): Promise<void> {
+        if (this.failOnce.delete(payload.agentId) && payload.agent) {
+          throw new Error("connection reset");
+        }
+        await super.save(payload);
+      }
+    }
+    const store = new FlakyStore({ persistenceFrequency: "step" });
+    const agentId = await interrupted(store, {
+      conversationState: { messages: [user("hi")], bindings: undefined, executorState: null },
+    });
+    store.failOnce.add(agentId);
+    script = scriptedModel([returns("hello")]);
+
+    expect(await recoverInterrupted({ stores: [store], scanLimit: 10 })).toEqual([]);
+    expect(warnings).toEqual([expect.stringContaining("connection reset")]);
+    const row = await store.get(agentId);
+    expect(row?.status).toBe("running");
+    expect(row?.conversationState?.messages.at(-1)?.type).toBe("user");
+    expect(store.held).toEqual(new Map());
+
+    expect(await recoverInterrupted({ stores: [store], scanLimit: 10 })).toEqual([agentId]);
+    expect(script.told).toEqual(["hi"]);
+  });
+
+  test("a start under an id a recovery is finishing waits for it, with options of its own", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const agentId = await interrupted(store);
+    const limiter = new ScriptedLimiter();
+    const rules = [{ identity: { user: "ada" }, policy: { windowMs: 60_000, maxTokens: 10 } }];
+    let release = () => {};
+    script = scriptedModel([
+      () => new Promise((resolve) => (release = () => resolve(returns("finished")))),
+      returns("hello again"),
+    ]);
+
+    const recovering = recover(agentId, { store });
+    await eventually(() => script.requests.length === 1);
+    expect(lookup(agentId)).toBeUndefined();
+    let resumedAt = 0;
+    const resuming = resume(agentId, { store, rateLimit: { limiter, rules } }).then((agent) => {
+      resumedAt = script.requests.length;
+      return agent as RunningAgent;
+    });
+    await sleep(20);
+    expect(resumedAt).toBe(0);
+    release();
+
+    expect(await recovering).toBe("recovered");
+    const resumed = await resuming;
+    running.push(resumed);
+    expect(resumed.recovering).toBe(false);
+    expect(await resumed.call("are you there?")).toEqual({ status: "ok", result: "hello again" });
+    expect(limiter.enforced).toEqual([{ agentId, rules }]);
+    expect(script.told).toEqual(["Code executed successfully.", "are you there?"]);
+  });
+
+  test("a start that waits for a recovery gives up when its signal aborts", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const agentId = await interrupted(store);
+    let release = () => {};
+    script = scriptedModel([
+      () => new Promise((resolve) => (release = () => resolve(returns("finished")))),
+    ]);
+
+    const recovering = recover(agentId, { store });
+    await eventually(() => script.requests.length === 1);
+    const controller = new AbortController();
+    const starting = start(RecoverableAgent, { store, agentId, signal: controller.signal });
+    await sleep(20);
+    controller.abort(new Error("the request ended"));
+
+    await expect(starting).rejects.toThrow("the request ended");
+    expect(liveAgent(agentId)?.recovering).toBe(true);
+    release();
+    expect(await recovering).toBe("recovered");
+  });
+
+  test("giving up on a recovery stops its agent and leaves the turn to a later one", async () => {
+    const store = new ClaimingStore({ persistenceFrequency: "step" });
+    const agentId = await interrupted(store);
+    script = scriptedModel([
+      (request: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) =>
+          request.signal?.addEventListener("abort", () => reject(request.signal?.reason)),
+        ),
+    ]);
+    const controller = new AbortController();
+    const recovering = recover(agentId, { store, signal: controller.signal });
+    await eventually(() => script.requests.length === 1);
+    controller.abort(new Error("shutting down"));
+
+    await expect(recovering).rejects.toThrow("shutting down");
+    expect(liveAgent(agentId)).toBeUndefined();
+    expect(store.held).toEqual(new Map());
+    expect((await store.get(agentId))?.status).toBe("running");
+
+    script = scriptedModel([returns("finished")]);
+    expect(await recoverInterrupted({ stores: [store], scanLimit: 10 })).toEqual([agentId]);
+  });
+
+  test("the agent of a recovery refuses calls", async () => {
+    const store = new RecordingStore({ persistenceFrequency: "step" });
+    const agentId = await interrupted(store);
+    let release = () => {};
+    script = scriptedModel([
+      () => new Promise((resolve) => (release = () => resolve(returns("finished")))),
+    ]);
+
+    const recovering = recover(agentId, { store });
+    await eventually(() => script.requests.length === 1);
+    const recoveryAgent = liveAgent(agentId) as RunningAgent;
+    expect(recoveryAgent.recovering).toBe(true);
+    await expect(recoveryAgent.call("hi")).rejects.toBeInstanceOf(AgentStoppedError);
+    await expect(recoveryAgent.eval("return 1")).rejects.toBeInstanceOf(AgentStoppedError);
+    release();
+    expect(await recovering).toBe("recovered");
   });
 
   test("reads at most scanLimit conversations from each store and runs at most concurrency recoveries at once", async () => {

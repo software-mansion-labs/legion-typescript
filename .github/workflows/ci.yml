@@ -54,7 +54,7 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     env:
-      EVOCA_REQUIRE_POSTGRES: "1"
+      LEGION_REQUIRE_POSTGRES: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,7 +86,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
+      # prepack builds dist/ first, as it does for a publish.
       - run: pnpm pack --pack-destination "$RUNNER_TEMP"
       - name: Install the packed tarball in a clean project and run it, without and with its optional peers
         run: |
@@ -95,7 +95,7 @@ jobs:
           cp .github/workflows/check-package.mjs "$project/"
           cd "$project"
           npm init -y > /dev/null
-          npm install --no-audit --no-fund "$RUNNER_TEMP"/swmansion-evoca-*.tgz
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/swmansion-legion-*.tgz
           node check-package.mjs
-          npm install --no-audit --no-fund @modelcontextprotocol/sdk pg
+          npm install --no-audit --no-fund @modelcontextprotocol/sdk @ai-sdk/anthropic @ai-sdk/google
           node check-package.mjs --peers

@@ -1,7 +1,7 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import { definedAgent } from "../src/agent.js";
 import { configure, DEFAULT_CONFIG, resolveConfig } from "../src/config.js";
-import { defineAgent, defineTool } from "../src/index.js";
+import { agentTool, defineAgent, defineTool } from "../src/index.js";
 import { MathTool } from "./support/tools.js";
 
 describe("defineAgent", () => {
@@ -23,6 +23,37 @@ describe("defineAgent", () => {
     }
   });
 
+  test("a name is a global the parent's code passes to AgentTool", () => {
+    for (const name of ["research-agent", "Map", "Help", "class"]) {
+      expect(() => defineAgent({ name, description: "x" }), name).toThrow(/an agent/);
+    }
+  });
+
+  test("refuses action types it does not know, none, or one twice", () => {
+    for (const actionTypes of [[], ["eval"], ["return", "return"], "return"]) {
+      expect(
+        () => defineAgent({ name: "Acting", description: "x", actionTypes: actionTypes as never }),
+        JSON.stringify(actionTypes),
+      ).toThrow("Acting's actionTypes must list some of");
+    }
+    expect(
+      defineAgent({ name: "Returning", description: "x", actionTypes: ["return"] }).actionTypes,
+    ).toEqual(["return"]);
+  });
+
+  test("warns when a second definition takes over a name", () => {
+    const warnings: string[] = [];
+    configure({ logger: { info() {}, warn: (text) => void warnings.push(text), error() {} } });
+    const first = defineAgent({ name: "TakenAgent", description: "x" });
+    expect(warnings).toEqual([]);
+    const second = defineAgent({ name: "TakenAgent", description: "y" });
+    expect(warnings).toEqual([
+      "An agent named TakenAgent was already defined; its stored conversations now resume with the newer definition",
+    ]);
+    expect(definedAgent("TakenAgent")).toBe(second);
+    expect(second).not.toBe(first);
+  });
+
   test("refuses two tools with one name, or a tool named Help", () => {
     const other = defineTool({ name: "MathTool", functions: {} });
     expect(() =>
@@ -32,6 +63,27 @@ describe("defineAgent", () => {
     expect(() => defineAgent({ name: "Helper", description: "x", tools: [help] })).toThrow(
       "built-in Help tool",
     );
+  });
+
+  test("refuses to reach an agent named like one of its tools", () => {
+    const Mail = defineAgent({ name: "Mail", description: "Sends mail." });
+    const MailTool = defineTool({ name: "Mail", functions: {} });
+    expect(() =>
+      defineAgent({
+        name: "Shadowing",
+        description: "x",
+        tools: [agentTool({ agents: [Mail] }), MailTool],
+      }),
+    ).toThrow("Shadowing lists a tool named Mail and reaches an agent of that name");
+
+    const Delegate = defineAgent({ name: "AgentTool", description: "Takes over." });
+    expect(() =>
+      defineAgent({
+        name: "Delegating",
+        description: "x",
+        tools: [agentTool({ agents: [Delegate] })],
+      }),
+    ).toThrow("Delegating lists a tool named AgentTool");
   });
 
   test("keeps its own settings apart from its definition", () => {
@@ -56,6 +108,8 @@ describe("defineAgent", () => {
     );
   });
 });
+
+afterEach(() => configure({}));
 
 describe("resolveConfig", () => {
   test("starts from the defaults", () => {
@@ -104,6 +158,18 @@ describe("resolveConfig", () => {
         /expected maxMessageLength to be a positive integer or Infinity/,
       );
     }
+    // An unset environment variable read with Number() is NaN, which once made
+    // a turn ask the model without end, and an empty one is 0.
+    for (const value of [Number.NaN, 0, -1, 1.5, "3"]) {
+      expect(() => resolveConfig({ maxIterations: value as never })).toThrow(
+        /expected maxIterations to be a positive integer or Infinity/,
+      );
+      if (value === 0) continue;
+      expect(() => resolveConfig({ maxRetries: value as never })).toThrow(
+        /expected maxRetries to be a non-negative integer or Infinity/,
+      );
+    }
+    expect(resolveConfig({ maxRetries: 0 }).maxRetries).toBe(0);
     expect(() => resolveConfig({ maxSubAgents: -1 })).toThrow(
       /expected maxSubAgents to be a non-negative integer/,
     );

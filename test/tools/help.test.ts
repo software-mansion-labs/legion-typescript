@@ -41,8 +41,9 @@ describe("Help inside the sandbox", () => {
     });
   }
 
-  test("help() lists the tools", async () => {
+  test("help() lists the tools, and so does help(null)", async () => {
     expect(await evaluate("return Help.help()")).toBe(toolIndex(MathAgent));
+    expect(await evaluate("return Help.help(null)")).toBe(toolIndex(MathAgent));
   });
 
   test("help also takes the name as a string, and describes itself", async () => {

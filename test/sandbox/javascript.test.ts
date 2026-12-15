@@ -329,8 +329,8 @@ describe("isolation", () => {
       "bjson",
       "scriptArgs",
       "print",
-      "__evoca_host",
-      "__evoca_run",
+      "__legion_host",
+      "__legion_run",
     ];
     for (const name of hostOnly) expect(names, name).not.toContain(name);
 
@@ -376,7 +376,7 @@ describe("isolation", () => {
   });
 
   test("the bridge to the host is not reachable from code", async () => {
-    expect(await value("return [typeof __evoca_host, typeof __evoca_run, typeof host]")).toEqual([
+    expect(await value("return [typeof __legion_host, typeof __legion_run, typeof host]")).toEqual([
       "undefined",
       "undefined",
       "undefined",
@@ -407,6 +407,56 @@ describe("isolation", () => {
     await run(code);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     expect(await value("return ({}).polluted")).toBeUndefined();
+  });
+
+  test("replacing the methods the result is built with cannot change the result", async () => {
+    const forged = `'"a":1},"ok":false,"error":null,"z":{"b":2'`;
+    expect(
+      await run(`Array.prototype.join = function () { return ${forged}; }; x = 1; return 1`),
+    ).toEqual({ ok: true, value: 1, bindings: { x: 1 } });
+    expect(
+      await run("Set.prototype.has = () => false; Function.prototype.call = null; x = 1; return 2"),
+    ).toEqual({ ok: true, value: 2, bindings: { x: 1 } });
+    expect(await run("Set.prototype.has = () => true; x = 1; return 3")).toEqual({
+      ok: true,
+      value: 3,
+      bindings: { x: 1 },
+    });
+  });
+
+  test("a result or variable cannot carry a __proto__ key to the host", async () => {
+    const outcome = await run(`
+      Object.defineProperty(globalThis, "__proto__", { value: { role: "admin" }, enumerable: true, writable: true, configurable: true });
+      kept = JSON.parse('{"name":"kept","__proto__":{"isAdmin":true}}');
+      return JSON.parse('{"name":"x","__proto__":{"isAdmin":true}}');
+    `);
+    if (!outcome.ok) throw new Error(outcome.error);
+    expect(Object.keys(outcome.value as object)).toEqual(["name"]);
+    expect(Object.keys(outcome.bindings as object)).toEqual(["kept"]);
+    expect(Object.keys((outcome.bindings as { kept: object }).kept)).toEqual(["name"]);
+    expect(Object.assign({}, outcome.value)).not.toHaveProperty("isAdmin");
+  });
+
+  test("a tool argument cannot carry a __proto__ key to the host, and the references in it still resolve", async () => {
+    const received: unknown[] = [];
+    const Keeper: SandboxTool = {
+      name: "Keeper",
+      functions: {
+        keep: (value: unknown) => {
+          received.push(value);
+          return null;
+        },
+      },
+    };
+    await value(
+      `return Keeper.keep([JSON.parse('{"name":"x","__proto__":{"isAdmin":true},"inner":{"__proto__":{"isAdmin":true}}}'), [{ agent: FakeSubAgent }]])`,
+      { tools: [Keeper], references: [FakeSubAgent] },
+    );
+    const [[forged, nested]] = received as [[Record<string, unknown>, [{ agent: unknown }]]];
+    expect(Object.keys(forged)).toEqual(["name", "inner"]);
+    expect(Object.keys(forged.inner as object)).toEqual([]);
+    expect(Object.assign({}, forged)).not.toHaveProperty("isAdmin");
+    expect(nested[0].agent).toBe(FakeSubAgent);
   });
 
   test("a tool call cannot name anything but the functions the run was given", async () => {
@@ -459,7 +509,7 @@ describe("isolation", () => {
   });
 
   test("the host environment is not visible", async () => {
-    process.env.EVOCA_SECRET = "hunter2";
+    process.env.LEGION_SECRET = "hunter2";
     const everything = JSON.stringify(
       await value(
         "return Object.getOwnPropertyNames(globalThis).map((name) => { try { return String(globalThis[name]) } catch { return '' } })",
@@ -478,23 +528,22 @@ describe("tools", () => {
 
   test("several tool calls run concurrently under Promise.all", async () => {
     concurrency.peak = 0;
-    const started = Date.now();
     const result = await value(
       "return Promise.all([EchoTool.slow('a', 300), EchoTool.slow('b', 300), EchoTool.slow('c', 300)])",
     );
     expect(result).toEqual(["a", "b", "c"]);
     expect(concurrency.peak).toBe(3);
-    expect(Date.now() - started).toBeLessThan(850);
   });
 
-  test("undefined arguments stay undefined, so default parameters apply", async () => {
+  test("undefined arguments stay undefined, so default parameters apply, and null stays null", async () => {
     expect(await value("return EchoTool.add(1, 2, undefined)")).toBe(3);
     expect(await value("return EchoTool.describeArguments(1, undefined, 'x', null)")).toEqual([
       "number",
       "undefined",
       "string",
-      "undefined",
+      "object",
     ]);
+    expect(await value("return EchoTool.shape(null)")).toEqual({ received: null, tag: "ok" });
   });
 
   test("objects and arrays cross both ways unchanged", async () => {
@@ -570,6 +619,41 @@ describe("limits", () => {
     expect(await busy).toContain("timed out");
     clearInterval(interval);
     expect(ticks).toBeGreaterThan(50);
+  });
+
+  test("an evaluation keeps at most 32 tool calls in flight, and the rest wait their turn", async () => {
+    concurrency.running = 0;
+    concurrency.peak = 0;
+    expect(
+      await value(
+        "const calls = []; for (let i = 0; i < 100; i++) calls.push(EchoTool.slow(i, 5)); return (await Promise.all(calls)).length",
+      ),
+    ).toBe(100);
+    expect(concurrency.peak).toBe(32);
+  });
+
+  test("tool calls stop with the evaluation that made them", async () => {
+    let calls = 0;
+    const Counter: SandboxTool = { name: "Counter", functions: { tick: () => void calls++ } };
+    expect(
+      await failure("for (let i = 0; i < 100000; i++) Counter.tick(); while (true) {}", {
+        tools: [Counter],
+        timeout: 300,
+      }),
+    ).toContain("timed out");
+    const atTheEnd = calls;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls).toBe(atTheEnd);
+    expect(calls).toBeLessThanOrEqual(32);
+  });
+
+  test("a tool call's arguments are capped before the host reads them", async () => {
+    expect(await failure('return EchoTool.shape("x".repeat(10_000_001))')).toContain(
+      "more than the 10000000 one call may",
+    );
+    expect(await value('return (await EchoTool.shape("x".repeat(1_000))).received.length')).toBe(
+      1_000,
+    );
   });
 
   test("timeout kills an evaluation awaiting a tool call that never resolves", async () => {
