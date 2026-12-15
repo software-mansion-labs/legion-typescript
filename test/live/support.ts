@@ -8,6 +8,11 @@ import { fileURLToPath } from "node:url";
  */
 export const live = process.env.LEGION_LIVE_TESTS === "1";
 
+export function answerText(outcome: object): string {
+  const result = "result" in outcome ? outcome.result : undefined;
+  return typeof result === "string" ? result : (JSON.stringify(result) ?? "");
+}
+
 if (live) {
   const envFile = fileURLToPath(new URL("../../.env", import.meta.url));
   if (!process.env.OPENAI_API_KEY && existsSync(envFile)) process.loadEnvFile(envFile);

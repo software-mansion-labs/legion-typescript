@@ -134,8 +134,10 @@ describe("one-shot calls", () => {
 
     const parent = await owner(Parent, { model, vault: { currentUser: "ada" } });
     const result = await parent.call("go");
-    expect(result).toMatchObject({ status: "ok", result: ["ada", parent.id, expect.any(String)] });
-    expect((result as { result: string[] }).result[2]).not.toBe(parent.id);
+    expect(result.status).toBe("ok");
+    const seen = JSON.parse((result as { result: string }).result);
+    expect(seen).toEqual(["ada", parent.id, expect.any(String)]);
+    expect(seen[2]).not.toBe(parent.id);
   });
 
   test("sub-agents inherit the limiter and every rule", async () => {
@@ -385,7 +387,7 @@ describe("long-lived sub-agents", () => {
     const agent = await owner(ConversationOwnerAgent, { model, maxSubAgents: 1 });
 
     const result = await agent.call("delegate");
-    expect(result).toMatchObject({ status: "ok", result: { status: "ok", result: "turn 1" } });
+    expect(result).toEqual({ status: "ok", result: '{"status":"ok","result":"turn 1"}' });
     expect(agent.children).toEqual([]);
   });
 

@@ -13,7 +13,7 @@ import {
   Vault,
 } from "../../src/index.js";
 import { OrdersTool } from "../fixtures/orders-tool.js";
-import { live } from "./support.js";
+import { answerText, live } from "./support.js";
 
 const TIMEOUT = 180_000;
 
@@ -48,7 +48,7 @@ describe.skipIf(!live)("a live model", () => {
 
     expect(outcome.status).toBe("ok");
     expect(recorded.code.join("\n")).toContain("OrdersTool.");
-    const answer = String((outcome as { result: unknown }).result).toLowerCase();
+    const answer = answerText(outcome).toLowerCase();
     expect(answer).toContain("3");
     expect(answer).toContain("shipped");
     expect(answer).toContain("tomorrow");
@@ -93,7 +93,7 @@ describe.skipIf(!live)("a live model", () => {
     console.log(`--- image answer ---\n${JSON.stringify(outcome)}\n`);
 
     expect(outcome).toMatchObject({ status: "ok" });
-    expect(String((outcome as { result: unknown }).result).toLowerCase()).toContain("red");
+    expect(answerText(outcome).toLowerCase()).toContain("red");
   });
 
   test("an orchestrator delegates to sub-agents and combines their results", {
@@ -137,7 +137,7 @@ describe.skipIf(!live)("a live model", () => {
 
     expect(outcome.status).toBe("ok");
     expect(started.filter((name) => name === "HistorianAgent").length).toBeGreaterThanOrEqual(1);
-    expect(String((outcome as { result: unknown }).result)).toContain("19");
+    expect(answerText(outcome)).toMatch(/\b19\b/);
   });
 
   test("the model guard denies code the policy forbids and allows the rest", {

@@ -14,7 +14,7 @@ export const ACTION_TYPES: readonly ActionType[] = [
 
 export type JsonSchema = Readonly<Record<string, unknown>>;
 
-/** The schema of an agent defined without one: its result is text, though code may finish with any value. */
+/** The schema of an agent defined without one: its result is text, and a value its code finishes with is written as JSON. */
 export const TEXT_OUTPUT: JsonSchema = Object.freeze({ type: "string" });
 
 export interface AgentDefinition extends Partial<AgentConfig> {

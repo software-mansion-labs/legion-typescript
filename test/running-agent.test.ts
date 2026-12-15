@@ -604,7 +604,7 @@ describe("persistence", () => {
       agentId,
       model: scriptedModel([evalAndComplete("x = 42; return x")]),
     });
-    expect(await first.call("set x")).toEqual({ status: "ok", result: 42 });
+    expect(await first.call("set x")).toEqual({ status: "ok", result: "42" });
     await first.stop();
 
     const second = await started(ConversationAgent, {
@@ -612,7 +612,7 @@ describe("persistence", () => {
       agentId,
       model: scriptedModel([evalAndComplete("return x + 1")]),
     });
-    expect(await second.call("use x")).toEqual({ status: "ok", result: 43 });
+    expect(await second.call("use x")).toEqual({ status: "ok", result: "43" });
   });
 
   test("generates an id when none is given, and uses a configured store", async () => {
@@ -728,7 +728,7 @@ describe("binding scope", () => {
     });
 
     await agent.eval("x = 1");
-    expect(await agent.call("set y")).toEqual({ status: "ok", result: 7 });
+    expect(await agent.call("set y")).toEqual({ status: "ok", result: "7" });
 
     const result = await agent.eval("return [x, typeof y]");
     expect(textOf(result)).toContain('[\n  1,\n  "undefined"\n]');
@@ -741,7 +741,7 @@ describe("binding scope", () => {
     });
 
     await agent.eval("x = 1");
-    expect(await agent.call("bump x")).toEqual({ status: "ok", result: 2 });
+    expect(await agent.call("bump x")).toEqual({ status: "ok", result: "2" });
     expect(textOf(await agent.eval("return x"))).toBe(
       `${resultText("1")}\nAvailable variables: \`x\``,
     );
@@ -751,8 +751,8 @@ describe("binding scope", () => {
     const agent = await started(ConversationAgent, {
       model: scriptedModel([evalAndComplete("x = 42; return x"), evalAndComplete("return x + 1")]),
     });
-    expect(await agent.call("set x")).toEqual({ status: "ok", result: 42 });
-    expect(await agent.call("use x")).toEqual({ status: "ok", result: 43 });
+    expect(await agent.call("set x")).toEqual({ status: "ok", result: "42" });
+    expect(await agent.call("use x")).toEqual({ status: "ok", result: "43" });
   });
 
   test("variables reset after every execution under iteration scope", async () => {

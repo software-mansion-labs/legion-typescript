@@ -232,7 +232,9 @@ ${summaries}
     return response.result;
 
 Resolves to \`{ status: "ok", result }\`, or \`{ status: "cancel", reason }\`
-when the sub-agent could not finish.
+when the sub-agent could not finish. \`result\` is a string unless the
+sub-agent has an output schema. A string may hold JSON - save it first, then
+\`JSON.parse\` it in the next execution.
 
 ## Parallel
 
@@ -250,7 +252,7 @@ included.
 Resolves to \`{ status: "ok", result: [result1, result2, ...] }\` in task
 order, or the first \`{ status: "cancel", reason }\`. Next execution:
 
-    return results.map((result) => result.title);
+    return results.map((result) => result.length);
 
 ## Long-lived sub-agent
 

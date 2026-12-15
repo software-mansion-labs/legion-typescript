@@ -132,7 +132,7 @@ describe("the vault reaches tools wherever the agent runs", () => {
     });
     expect(
       await Vault.run({ currentUser: "mallory", tenant: "acme" }, () => agent.call("who?")),
-    ).toEqual({ status: "ok", result: ["ada", "acme"] });
+    ).toEqual({ status: "ok", result: '["ada","acme"]' });
     expect(await agent.call("who now?", { vault: { currentUser: "grace" } })).toEqual({
       status: "ok",
       result: "grace",
@@ -201,7 +201,7 @@ describe("the vault reaches tools wherever the agent runs", () => {
         ]),
       }),
     );
-    expect(result).toEqual({ status: "ok", result: ["grace", "acme"] });
+    expect(result).toEqual({ status: "ok", result: '["grace","acme"]' });
     expect(
       await execute(VaultAgent, "who?", { vault: { currentUser: "linus" }, model: whoAmI() }),
     ).toEqual({ status: "ok", result: "linus" });
@@ -229,7 +229,7 @@ describe("the vault reaches tools wherever the agent runs", () => {
         ]),
       }),
     );
-    expect(delegated).toEqual({ status: "ok", result: ["ada", "ada"] });
+    expect(delegated).toEqual({ status: "ok", result: '["ada","ada"]' });
 
     const side = await Vault.run({ currentUser: "grace" }, () =>
       parallel([

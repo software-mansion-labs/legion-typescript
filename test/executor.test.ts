@@ -77,13 +77,13 @@ describe("actions", () => {
       await execute(MathAgent, "add", { model: scriptedModel([evalAndComplete("return 1 + 1")]) }),
     ).toEqual({
       status: "ok",
-      result: 2,
+      result: "2",
     });
   });
 
   test("eval_and_continue chains into the next iteration with its variables", async () => {
     const model = scriptedModel([evalAndContinue("x = 10"), evalAndComplete("return x * 2")]);
-    expect(await execute(MathAgent, "compute", { model })).toEqual({ status: "ok", result: 20 });
+    expect(await execute(MathAgent, "compute", { model })).toEqual({ status: "ok", result: "20" });
     expect(model.told[1]).toBe(`${resultText("10")}\nAvailable variables: \`x\``);
   });
 
@@ -91,7 +91,7 @@ describe("actions", () => {
     const model = scriptedModel([
       evalAndComplete("return MathTool.add(2, await MathTool.multiply(3, 4))"),
     ]);
-    expect(await execute(MathAgent, "compute", { model })).toEqual({ status: "ok", result: 14 });
+    expect(await execute(MathAgent, "compute", { model })).toEqual({ status: "ok", result: "14" });
   });
 
   test("cancels after maxIterations", async () => {
@@ -149,7 +149,7 @@ describe("actions", () => {
       evalAndComplete("return MathTool.add(2, 3)"),
     ]);
 
-    expect(await execute(agent, "compute", { model })).toEqual({ status: "ok", result: 5 });
+    expect(await execute(agent, "compute", { model })).toEqual({ status: "ok", result: "5" });
     expect(ran).toBe(true);
     expect(model.told[1]).toContain("refused by noMultiply: multiplication is not allowed");
   });
@@ -275,7 +275,7 @@ describe("checkpoints", () => {
       },
     );
 
-    expect(result.outcome).toEqual({ status: "ok", result: 20 });
+    expect(result.outcome).toEqual({ status: "ok", result: "20" });
     expect(checkpoints.map((checkpoint) => checkpoint.executorState)).toEqual([
       { phase: "awaiting_llm", iteration: 1, retries: 0 },
       { phase: "completing", iteration: 1, retries: 0 },
@@ -451,13 +451,27 @@ describe("structured output", () => {
     expect(model.told[2]).toContain("without repeating what the code already did");
   });
 
-  test("an eval_and_complete result may be null, or anything for an agent with no schema", async () => {
+  test("an eval_and_complete result may be null, and is written as JSON for an agent with no schema", async () => {
     expect(
       await execute(ReportAgent, "report", { model: scriptedModel([evalAndComplete("null")]) }),
     ).toEqual({ status: "ok", result: null });
     expect(
       await execute(MathAgent, "add", { model: scriptedModel([evalAndComplete("[1, 2]")]) }),
-    ).toEqual({ status: "ok", result: [1, 2] });
+    ).toEqual({ status: "ok", result: "[1,2]" });
+    expect(
+      await execute(MathAgent, "add", { model: scriptedModel([evalAndComplete("'three'")]) }),
+    ).toEqual({ status: "ok", result: "three" });
+  });
+
+  test("a string schema's result is written as text, then checked against the schema", async () => {
+    const GradeAgent = defineAgent({
+      name: "GradeAgent",
+      description: "Grades.",
+      outputSchema: { type: "string", enum: ["a", "b"] },
+    });
+    const model = scriptedModel([evalAndComplete("return 1"), evalAndComplete("return 'a'")]);
+    expect(await execute(GradeAgent, "grade", { model })).toEqual({ status: "ok", result: "a" });
+    expect(model.told[1]).toContain("the result must be one of");
   });
 
   test("a result that keeps failing the schema cancels the turn like any failure", async () => {
