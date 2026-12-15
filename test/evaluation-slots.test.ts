@@ -104,7 +104,7 @@ describe("maxConcurrentEvaluations", () => {
     configure({ maxConcurrentEvaluations: 1 });
     const agent = await started(NestingAgent);
     const text = textOf(await agent.eval('return AgentTool.call(NestedChildAgent, "go")'));
-    expect(resultValue(text)).toEqual({ status: "ok", result: 2 });
+    expect(resultValue(text)).toEqual({ status: "ok", result: "2" });
   });
 
   test("a long-lived sub-agent's evaluation runs on the slot of its parent's evaluation under way", async () => {

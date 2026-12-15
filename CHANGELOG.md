@@ -8,7 +8,7 @@ The first release: a TypeScript port of [Legion for Elixir](https://github.com/s
 
 - **Agents that act by writing code** - `defineTool` turns your functions into tools an agent calls from the JavaScript it writes, `defineAgent` defines the agent, and `execute`, `start` and `agent.call` run it in your app
   - The model reads a tool's own source file, so there is no schema to keep in sync
-  - `outputSchema` for structured results, `image()`, `imageUrl()` and `file()` for multipart messages
+  - `outputSchema` for structured results; without one the result is always text, a value the code returned written as JSON. `image()`, `imageUrl()` and `file()` for multipart messages
   - Any [AI SDK](https://ai-sdk.dev) model: a `provider:model` string, a model object, or a function
   - A setup no request can fix, such as a model string Legion can't resolve or a missing API key, rejects with its cause instead of being retried. A provider's answer, a refused key included, is a failed request and is asked again
   - `@ai-sdk/anthropic` and `@ai-sdk/google` are optional peers, so `anthropic:` and `google:` strings resolve under pnpm too

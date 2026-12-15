@@ -1,13 +1,15 @@
 {
   "name": "@swmansion/legion",
   "version": "0.1.0",
-  "description": "AI agents that live inside your application and get things done by writing code",
+  "description": "AI agents that live inside your Node.js application and get things done by writing code",
   "license": "MIT",
   "author": "Software Mansion",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/software-mansion-labs/legion-typescript.git"
   },
+  "homepage": "https://github.com/software-mansion-labs/legion-typescript#readme",
+  "bugs": "https://github.com/software-mansion-labs/legion-typescript/issues",
   "keywords": [
     "ai",
     "agents",

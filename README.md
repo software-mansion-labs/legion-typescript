@@ -1,6 +1,6 @@
 # Legion for TypeScript
 
-Legion is a TypeScript runtime for AI agents that live inside your application and get things done by writing code.
+Legion is a TypeScript runtime for AI agents that live inside your Node.js application and get things done by writing code.
 
 You give an agent some of your functions as tools. When it gets a task, the agent reads the tools' source, writes a JavaScript snippet, runs it in a sandbox, looks at the result and keeps going until the task is done. One step can loop and branch over your data instead of making an LLM round trip per tool call. [Anthropic on why code execution beats tool calling](https://www.anthropic.com/engineering/code-execution-with-mcp).
 
@@ -21,7 +21,7 @@ This package is the TypeScript port of [Legion for Elixir](https://github.com/so
 npm install @swmansion/legion
 ```
 
-Legion needs Node.js 22 or newer. The default model is `openai:gpt-5.6-luna`, which reads `OPENAI_API_KEY` from the environment.
+Legion needs Node.js 22 or newer. Bun, Deno, browsers and edge runtimes are not supported. The default model is `openai:gpt-5.6-luna`, which reads `OPENAI_API_KEY` from the environment.
 
 ## Usage
 
@@ -135,7 +135,7 @@ A session answers only the caller that opened it, told apart by token unless you
 - **Several processes.** An agent lives in one process's memory, so with several processes on one store, serve each conversation from one process at a time. `PostgresStore` claims an agent's id for every model turn, so a turn that would overlap another process's fails with `ClaimedElsewhereError` instead of running twice. `eval` steps, which MCP's `repl` runs, take no claim, so route each MCP conversation to one process too. With `PostgresStore`, `recoverInterrupted` skips every turn a live process is running, so it's safe at every instance's boot, rolling deploys included. A turn whose process dies after boot recovery ran stays `running` until `recoverInterrupted` runs again or its id is started again, which closes it, so run `recoverInterrupted` on a timer too. A start under an id that a recovery in this process is finishing waits for that turn; aborting the start's `signal` gives up the wait. One that another process is recovering fails with `ClaimedElsewhereError`. Claims are session-level advisory locks, so they don't work through pgbouncer in transaction mode.
 - **Rate limiting.** Each user, IP or tenant gets caps on agents, tokens and code evaluations per time window, and on concurrent turns. A turn is checked before it runs, so a denied one never reaches the LLM. `MemoryRateLimiter` and `PostgresRateLimiter` implement the `RateLimiter` interface. The cap on concurrent turns counts the agents running in this process, unless `PostgresRateLimiter` gets an `isRunning` that knows about the others.
 - **Eval guard.** An `evalGuard` sees every snippet before it runs and can refuse it, for policy the sandbox cannot express. `llmGuard({ policy })` writes one from a policy in plain language.
-- **Structured output and images.** Give an agent an `outputSchema` (JSON Schema) and its result is that object. Send images and files with `image()`, `imageUrl()` and `file()`.
+- **Structured output and images.** Give an agent an `outputSchema` (JSON Schema) and its result is that object. Without one the result is text, and a value the agent's code returned is written as JSON. Send images and files with `image()`, `imageUrl()` and `file()`.
 - **Observability.** `Telemetry.attach` receives an event for every turn, model request, evaluation and MCP call, and `Telemetry.attachDefaultLogger()` logs them in a readable form.
 
 ## Configuration

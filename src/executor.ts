@@ -1,5 +1,5 @@
 import { abortable } from "./abort.js";
-import { type ActionType, type Agent, type JsonSchema, TEXT_OUTPUT } from "./agent.js";
+import type { ActionType, Agent, JsonSchema } from "./agent.js";
 import type { AgentConfig } from "./config.js";
 import { formatResult, runEval } from "./eval.js";
 import { schemaMismatch } from "./json-schema.js";
@@ -278,12 +278,14 @@ export async function runExecutor(run: ExecutorRun): Promise<ExecutorResult> {
 
     if (action.action === "eval_and_complete") {
       // Null is the result of a turn that has none, as `done` ends one. An
-      // agent defined without a schema takes whatever its code returns.
-      const result = evaluation.value ?? null;
-      const mismatch =
-        result === null || agent.outputSchema === TEXT_OUTPUT
-          ? undefined
-          : schemaMismatch(result, agent.outputSchema);
+      // agent whose result is a string answers in text, so a value its code
+      // returned is written as JSON.
+      const value = evaluation.value ?? null;
+      const result =
+        agent.outputSchema.type === "string" && value !== null && typeof value !== "string"
+          ? JSON.stringify(value)
+          : value;
+      const mismatch = result === null ? undefined : schemaMismatch(result, agent.outputSchema);
       if (mismatch !== undefined) {
         return failed(
           `The code ran and what it did stands, but the turn cannot end with its result: ${mismatch}. ` +
