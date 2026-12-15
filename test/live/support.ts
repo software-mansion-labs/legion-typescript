@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
  * `pnpm test:live`. The key comes from the environment or from the
  * project's `.env`.
  */
-export const live = process.env.EVOCA_LIVE_TESTS === "1";
+export const live = process.env.LEGION_LIVE_TESTS === "1";
 
 if (live) {
   const envFile = fileURLToPath(new URL("../../.env", import.meta.url));

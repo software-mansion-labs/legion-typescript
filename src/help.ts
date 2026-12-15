@@ -4,7 +4,7 @@ import { defineTool, type Tool } from "./tool.js";
 import { currentScope } from "./vault.js";
 
 /**
- * In every agent's sandbox, added by Evoca itself. Under
+ * In every agent's sandbox, added by Legion itself. Under
  * `toolDocs: "on_demand"` the system prompt names each tool with a one-line
  * summary and the model calls `Help.help(Name)` to read a tool before using
  * it; over MCP the server's `help` tool returns the same text without an

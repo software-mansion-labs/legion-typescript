@@ -6,7 +6,7 @@ import type { Sandbox } from "./sandbox/sandbox.js";
 import type { Store } from "./store.js";
 import type { Tool } from "./tool.js";
 
-/** What Evoca knows about the agent the current code runs for. */
+/** What Legion knows about the agent the current code runs for. */
 export interface AgentScope {
   readonly agentId: string;
   readonly parentAgentId: string | undefined;
@@ -41,7 +41,7 @@ export function runInScope<Result>(scope: Scope, callback: () => Result): Result
   return storage.run(scope, callback);
 }
 
-/** Keys Evoca answers itself; values given under them are ignored. */
+/** Keys Legion answers itself; values given under them are ignored. */
 const RESERVED_KEYS = ["agentId", "parentAgentId"] as const;
 
 export function withoutReservedKeys(
@@ -73,7 +73,7 @@ function lookup(key: string): { found: boolean; value: unknown } {
  * call's `vault` on top. Generated code runs in a sandbox with no access to
  * it, so it cannot act as someone else or read a credential kept here.
  *
- * Inside an agent, `"agentId"` and `"parentAgentId"` are answered by Evoca.
+ * Inside an agent, `"agentId"` and `"parentAgentId"` are answered by Legion.
  */
 export const Vault = {
   /** Runs `callback` with `values` added to the vault, on top of the ones already there. */

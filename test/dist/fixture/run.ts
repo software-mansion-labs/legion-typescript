@@ -1,6 +1,6 @@
 // A whole application in one file: a tool, an agent, a scripted model, one
 // run. Prints what the model was shown and what the run returned, as JSON.
-import { defineAgent, execute, javascriptSandbox, Vault } from "@swmansion/evoca";
+import { defineAgent, execute, javascriptSandbox, Vault } from "@swmansion/legion";
 import { OrdersTool } from "./orders-tool.js";
 
 const script = [

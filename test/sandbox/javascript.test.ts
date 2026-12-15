@@ -329,8 +329,8 @@ describe("isolation", () => {
       "bjson",
       "scriptArgs",
       "print",
-      "__evoca_host",
-      "__evoca_run",
+      "__legion_host",
+      "__legion_run",
     ];
     for (const name of hostOnly) expect(names, name).not.toContain(name);
 
@@ -376,7 +376,7 @@ describe("isolation", () => {
   });
 
   test("the bridge to the host is not reachable from code", async () => {
-    expect(await value("return [typeof __evoca_host, typeof __evoca_run, typeof host]")).toEqual([
+    expect(await value("return [typeof __legion_host, typeof __legion_run, typeof host]")).toEqual([
       "undefined",
       "undefined",
       "undefined",
@@ -509,7 +509,7 @@ describe("isolation", () => {
   });
 
   test("the host environment is not visible", async () => {
-    process.env.EVOCA_SECRET = "hunter2";
+    process.env.LEGION_SECRET = "hunter2";
     const everything = JSON.stringify(
       await value(
         "return Object.getOwnPropertyNames(globalThis).map((name) => { try { return String(globalThis[name]) } catch { return '' } })",

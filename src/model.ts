@@ -17,7 +17,7 @@ export interface ModelResponse {
   usage?: Readonly<Record<string, unknown>>;
 }
 
-/** Answers a request for a structured object. The whole of what Evoca needs from a model. */
+/** Answers a request for a structured object. The whole of what Legion needs from a model. */
 export type ModelFunction = (request: ModelRequest) => Promise<ModelResponse>;
 
 /**
@@ -32,10 +32,10 @@ const providers = new Map<string, Provider>();
 
 /**
  * Makes `name:model` strings resolve to `provider(model)`. Providers that
- * ship as `@ai-sdk/<name>` need no registration where Evoca can import the
- * package, loaded on first use: `@ai-sdk/openai` comes with Evoca, and
+ * ship as `@ai-sdk/<name>` need no registration where Legion can import the
+ * package, loaded on first use: `@ai-sdk/openai` comes with Legion, and
  * `@ai-sdk/anthropic` and `@ai-sdk/google` are its optional peers. Where
- * Evoca cannot import another, as under pnpm with `hoist=false`, register it.
+ * Legion cannot import another, as under pnpm with `hoist=false`, register it.
  */
 export function registerProvider(name: string, provider: Provider): void {
   providers.set(name, provider);
@@ -130,7 +130,7 @@ async function importProvider(name: string): Promise<Provider> {
 
   // Not spelled out, so a bundler leaves out providers the application did
   // not install. The optional peers resolve from here under any package
-  // manager, since it links a peer the application installed to Evoca.
+  // manager, since it links a peer the application installed to Legion.
   const packageName = `@ai-sdk/${name}`;
   let exported: Record<string, unknown>;
   try {

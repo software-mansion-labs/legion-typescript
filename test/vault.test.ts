@@ -71,7 +71,7 @@ describe("Vault", () => {
     ]);
   });
 
-  test("a stored undefined is a value, and the keys Evoca answers cannot be set", () => {
+  test("a stored undefined is a value, and the keys Legion answers cannot be set", () => {
     Vault.run({ nothing: undefined, agentId: "forged", parentAgentId: "forged" }, () => {
       expect(Vault.has("nothing")).toBe(true);
       expect(Vault.fetch("nothing")).toBeUndefined();

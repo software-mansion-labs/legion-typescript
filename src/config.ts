@@ -205,5 +205,5 @@ export function warnUnknownKeys(options: object, known: readonly string[]): void
   const unknown = Object.keys(options).filter(
     (key) => !CONFIG_KEYS.has(key) && !known.includes(key),
   );
-  if (unknown.length > 0) logger().warn(`Unknown Evoca options: ${unknown.join(", ")}`);
+  if (unknown.length > 0) logger().warn(`Unknown Legion options: ${unknown.join(", ")}`);
 }

@@ -1,4 +1,4 @@
-import { defineTool, Vault } from "@swmansion/evoca";
+import { defineTool, Vault } from "@swmansion/legion";
 
 interface Order {
   id: number;

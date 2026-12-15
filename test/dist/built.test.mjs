@@ -1,6 +1,6 @@
 // Checks the built package the way an application uses it: a tool defined in
 // the application's own files, compiled or bundled by the application's own
-// build, importing "@swmansion/evoca" from dist/. Run with `pnpm test:dist`.
+// build, importing "@swmansion/legion" from dist/. Run with `pnpm test:dist`.
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
@@ -138,7 +138,7 @@ describe("a tool bundled by esbuild", () => {
         "--bundle",
         "--platform=node",
         "--format=esm",
-        "--external:@swmansion/evoca",
+        "--external:@swmansion/legion",
         `--outfile=${outfile}`,
         ...flags,
       ],
@@ -164,7 +164,7 @@ describe("a tool bundled by esbuild", () => {
     assert.equal(printed.description.language, "ts");
     assert.match(
       printed.description.text,
-      /^import \{ defineTool, Vault \} from "@swmansion\/evoca";/,
+      /^import \{ defineTool, Vault \} from "@swmansion\/legion";/,
     );
     assert.match(printed.description.text, /export const OrdersTool = defineTool\(\{/);
     assert.doesNotMatch(printed.description.text, /SupportAgent/);
@@ -195,7 +195,7 @@ describe("a tool run from its TypeScript source", () => {
 
 describe("the sandbox from dist", () => {
   test("starts its worker and its WebAssembly guest with no bundler help, and enforces its limits", async () => {
-    const { javascriptSandbox } = await import("@swmansion/evoca");
+    const { javascriptSandbox } = await import("@swmansion/legion");
     const base = {
       tools: [],
       references: [],
@@ -236,12 +236,12 @@ describe("the sandbox from dist", () => {
   });
 
   test("the package's entry points load", async () => {
-    const core = await import("@swmansion/evoca");
+    const core = await import("@swmansion/legion");
     assert.equal(typeof core.execute, "function");
     assert.equal("then" in core, false);
 
-    assert.equal(typeof (await import("@swmansion/evoca/mcp")).createMcpServer, "function");
-    assert.equal(typeof (await import("@swmansion/evoca/postgres")).PostgresStore, "function");
+    assert.equal(typeof (await import("@swmansion/legion/mcp")).createMcpServer, "function");
+    assert.equal(typeof (await import("@swmansion/legion/postgres")).PostgresStore, "function");
   });
 });
 
@@ -252,8 +252,8 @@ describe("the typings", () => {
     await writeFile(
       consumer,
       [
-        'import { Agent, Tool } from "@swmansion/evoca";',
-        'import { McpServer } from "@swmansion/evoca/mcp";',
+        'import { Agent, Tool } from "@swmansion/legion";',
+        'import { McpServer } from "@swmansion/legion/mcp";',
         "// @ts-expect-error",
         "new Agent();",
         "// @ts-expect-error",

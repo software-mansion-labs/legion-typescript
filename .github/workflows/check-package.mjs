@@ -1,4 +1,4 @@
-// Checks @swmansion/evoca installed from its packed tarball: the core and the
+// Checks @swmansion/legion installed from its packed tarball: the core and the
 // Postgres entry point load, and the sandbox calls a tool. Without --peers it
 // also checks that the optional peers are absent, so they are known to load
 // without them; with --peers, the MCP entry point loads too, and agents on
@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { defineAgent, defineTool, javascriptSandbox, start } from "@swmansion/evoca";
+import { defineAgent, defineTool, javascriptSandbox, start } from "@swmansion/legion";
 
 const require = createRequire(import.meta.url);
 const withPeers = process.argv.includes("--peers");
@@ -31,13 +31,13 @@ assert.equal(outcome.ok, true, outcome.error);
 assert.equal(outcome.value, 42);
 
 // PostgresStore takes the application's pool, so it needs no pg of its own.
-assert.equal(typeof (await import("@swmansion/evoca/postgres")).PostgresStore, "function");
+assert.equal(typeof (await import("@swmansion/legion/postgres")).PostgresStore, "function");
 
 const startOn = (model) =>
   start(defineAgent({ name: `${model.split(":")[0]}Agent`, description: "Checks its model.", model }));
 
 if (withPeers) {
-  assert.equal(typeof (await import("@swmansion/evoca/mcp")).createMcpServer, "function");
+  assert.equal(typeof (await import("@swmansion/legion/mcp")).createMcpServer, "function");
   for (const model of ["anthropic:claude-x", "google:gemini-x"]) await (await startOn(model)).stop();
 } else {
   for (const absent of ["pg", "@modelcontextprotocol/sdk", "@ai-sdk/anthropic", "@ai-sdk/google"]) {
@@ -47,5 +47,5 @@ if (withPeers) {
   await assert.rejects(startOn("anthropic:claude-x"), /install @ai-sdk\/anthropic/);
 }
 
-const { version } = require("@swmansion/evoca/package.json");
-console.log(`@swmansion/evoca ${version}: checked ${withPeers ? "with" : "without"} its optional peers`);
+const { version } = require("@swmansion/legion/package.json");
+console.log(`@swmansion/legion ${version}: checked ${withPeers ? "with" : "without"} its optional peers`);

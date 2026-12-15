@@ -329,7 +329,7 @@ describe("maxMessageLength", () => {
 
   test("start warns about unknown options", async () => {
     await started(NoToolAgent, { maxIteratons: 3 } as never);
-    expect(warnings).toContain("Unknown Evoca options: maxIteratons");
+    expect(warnings).toContain("Unknown Legion options: maxIteratons");
   });
 });
 
@@ -852,7 +852,7 @@ describe("eval", () => {
     ).toContain('[\n  "ada",\n  null\n]');
   });
 
-  test("a per-call vault cannot replace the keys Evoca sets", async () => {
+  test("a per-call vault cannot replace the keys Legion sets", async () => {
     const agent = await started(VaultAgent);
     const result = await agent.eval("return VaultTool.agentId()", {
       vault: { agentId: "someone-else", parentAgentId: "nobody" },

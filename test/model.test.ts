@@ -245,7 +245,7 @@ describe("provider:model strings", () => {
     expect(asked).toEqual(["small-1:preview"]);
   });
 
-  test("the optional peers resolve from Evoca: Anthropic and Google", async () => {
+  test("the optional peers resolve from Legion: Anthropic and Google", async () => {
     await expect(checkModel("anthropic:claude-x")).resolves.toBeUndefined();
     await expect(checkModel("google:gemini-x")).resolves.toBeUndefined();
 

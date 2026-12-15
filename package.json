@@ -1,12 +1,12 @@
 {
-  "name": "@swmansion/evoca",
+  "name": "@swmansion/legion",
   "version": "0.1.0",
   "description": "AI agents that live inside your application and get things done by writing code",
   "license": "MIT",
   "author": "Software Mansion",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/software-mansion-labs/evoca-typescript.git"
+    "url": "git+https://github.com/software-mansion-labs/legion-typescript.git"
   },
   "keywords": [
     "ai",
@@ -50,7 +50,7 @@
     "format": "biome check --write .",
     "test": "vitest run",
     "test:dist": "pnpm run build && node --test test/dist/built.test.mjs",
-    "test:live": "EVOCA_LIVE_TESTS=1 vitest run test/live --disable-console-intercept"
+    "test:live": "LEGION_LIVE_TESTS=1 vitest run test/live --disable-console-intercept"
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.111",

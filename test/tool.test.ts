@@ -73,7 +73,7 @@ describe("source without the original file", () => {
       "    },",
       "});",
     ].join("\n");
-    const path = join(tmpdir(), `evoca-compiled-${process.pid}.js`);
+    const path = join(tmpdir(), `legion-compiled-${process.pid}.js`);
     writeFileSync(path, compiled);
 
     try {
@@ -93,8 +93,8 @@ describe("source without the original file", () => {
 
 describe("source maps", () => {
   test("only a source file of the compiled file's package is read from disk", () => {
-    const root = mkdtempSync(join(tmpdir(), "evoca-package-"));
-    const outside = mkdtempSync(join(tmpdir(), "evoca-outside-"));
+    const root = mkdtempSync(join(tmpdir(), "legion-package-"));
+    const outside = mkdtempSync(join(tmpdir(), "legion-outside-"));
     try {
       writeFileSync(join(root, "package.json"), "{}");
       mkdirSync(join(root, "src"));
@@ -126,7 +126,7 @@ describe("source maps", () => {
   });
 
   test("a nameless package.json inside the package, as a dual build's, does not end it", () => {
-    const root = mkdtempSync(join(tmpdir(), "evoca-dual-"));
+    const root = mkdtempSync(join(tmpdir(), "legion-dual-"));
     try {
       writeFileSync(join(root, "package.json"), JSON.stringify({ name: "dual" }));
       mkdirSync(join(root, "src"));

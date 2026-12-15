@@ -57,7 +57,7 @@ export interface StorePayload {
 }
 
 /**
- * Persists agent conversations. Evoca decides when to save; a store decides
+ * Persists agent conversations. Legion decides when to save; a store decides
  * where.
  *
  * By default a conversation is saved after the user's message is appended
@@ -67,7 +67,7 @@ export interface StorePayload {
  * error, with the state needed to finish the turn after a crash.
  *
  * A store several processes share may also claim ids across them, with
- * `claim` and `release`. Evoca then holds a claim on an agent's id for every
+ * `claim` and `release`. Legion then holds a claim on an agent's id for every
  * turn of its model and while a start reads and saves the row, so a turn
  * that would overlap one another process runs fails with
  * `ClaimedElsewhereError`, and recovery skips every turn a live process is

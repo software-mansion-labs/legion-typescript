@@ -5,7 +5,7 @@ import type { Sandbox } from "./sandbox/sandbox.js";
 import type { Tool } from "./tool.js";
 
 export interface PromptOptions {
-  /** `"executor"` for in-app runs, where Evoca calls the model; `"mcp"` for a host's model. */
+  /** `"executor"` for in-app runs, where Legion calls the model; `"mcp"` for a host's model. */
   mode?: "executor" | "mcp";
   excludedTools?: readonly Tool[];
 }

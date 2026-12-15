@@ -47,7 +47,7 @@ export interface MeasuredUsage {
   evals?: number;
 }
 
-/** Thrown by a `RateLimiter` when a rule denies a call. Evoca catches it and cancels the turn. */
+/** Thrown by a `RateLimiter` when a rule denies a call. Legion catches it and cancels the turn. */
 export class RateLimitExceededError extends Error {
   override readonly name = "RateLimitExceededError";
 
@@ -63,7 +63,7 @@ export class RateLimitExceededError extends Error {
 }
 
 /**
- * Decides whether an agent may proceed under a list of rules. Evoca calls
+ * Decides whether an agent may proceed under a list of rules. Legion calls
  * `enforce` when an agent starts and before every turn and `eval` call, so a
  * denied one never reaches the model.
  */

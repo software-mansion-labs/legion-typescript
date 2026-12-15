@@ -1,27 +1,27 @@
-# Evoca
+# Legion for TypeScript
 
-Evoca is a TypeScript runtime for AI agents that live inside your application and get things done by writing code.
+Legion is a TypeScript runtime for AI agents that live inside your application and get things done by writing code.
 
 You give an agent some of your functions as tools. When it gets a task, the agent reads the tools' source, writes a JavaScript snippet, runs it in a sandbox, looks at the result and keeps going until the task is done. One step can loop and branch over your data instead of making an LLM round trip per tool call. [Anthropic on why code execution beats tool calling](https://www.anthropic.com/engineering/code-execution-with-mcp).
 
 You can run an agent two ways:
 
-- **In your app.** Your code hands the agent a task, and Evoca calls the LLM, runs the code it writes and gives you the answer.
-- **Over MCP.** Claude Code, Cursor or another MCP client connects to your app. Its model writes the code and Evoca runs it in the agent's sandbox, so your app needs no API key.
+- **In your app.** Your code hands the agent a task, and Legion calls the LLM, runs the code it writes and gives you the answer.
+- **Over MCP.** Claude Code, Cursor or another MCP client connects to your app. Its model writes the code and Legion runs it in the agent's sandbox, so your app needs no API key.
 
 Both share your tools, the sandbox, persistence and rate limits.
 
-Evoca isn't a coding agent - it won't edit your codebase. Use Claude Code or Codex for that.
+Legion isn't a coding agent - it won't edit your codebase. Use Claude Code or Codex for that.
 
-Evoca is the TypeScript port of [Legion](https://github.com/software-mansion/legion), Software Mansion's agent framework for Elixir.
+This package is the TypeScript port of [Legion for Elixir](https://github.com/software-mansion/legion).
 
 ## Installation
 
 ```sh
-npm install @swmansion/evoca
+npm install @swmansion/legion
 ```
 
-Evoca needs Node.js 22 or newer. The default model is `openai:gpt-5.6-luna`, which reads `OPENAI_API_KEY` from the environment.
+Legion needs Node.js 22 or newer. The default model is `openai:gpt-5.6-luna`, which reads `OPENAI_API_KEY` from the environment.
 
 ## Usage
 
@@ -31,7 +31,7 @@ Wrap the functions you want the agent to use in a tool:
 
 ```ts
 // orders-tool.ts
-import { defineTool, Vault } from "@swmansion/evoca";
+import { defineTool, Vault } from "@swmansion/legion";
 import { listOrders, trackOrder } from "./orders.js";
 
 export const OrdersTool = defineTool({
@@ -52,7 +52,7 @@ export const OrdersTool = defineTool({
 Give the tool to an agent. The agent's `description` is its job description:
 
 ```ts
-import { defineAgent } from "@swmansion/evoca";
+import { defineAgent } from "@swmansion/legion";
 import { OrdersTool } from "./orders-tool.js";
 
 export const SupportAgent = defineAgent({
@@ -65,7 +65,7 @@ export const SupportAgent = defineAgent({
 Run it for the customer who's asking. Your tools find them in the `Vault`:
 
 ```ts
-import { execute, Vault } from "@swmansion/evoca";
+import { execute, Vault } from "@swmansion/legion";
 
 const outcome = await Vault.run({ currentUser: user }, () =>
   execute(SupportAgent, "Where's the hoodie I ordered last week?"),
@@ -81,14 +81,14 @@ const hoodie = orders.find((order) => order.items.some((item) => /hoodie/i.test(
 return hoodie ? await OrdersTool.track(hoodie.id) : "no hoodie in recent orders";
 ```
 
-A turn ends in `{ status: "ok", result }`, or in `{ status: "cancel", reason }` when a limit stopped it - too many iterations, too many failures in a row, or a rate limit. A failed model request counts as one of those failures, even when the provider refuses the key. A setup no request can fix rejects with its error instead: a `provider:model` string Evoca can't resolve fails the start, and a missing API key or provider setting, or a provider package built for another AI SDK version, fails the call.
+A turn ends in `{ status: "ok", result }`, or in `{ status: "cancel", reason }` when a limit stopped it - too many iterations, too many failures in a row, or a rate limit. A failed model request counts as one of those failures, even when the provider refuses the key. A setup no request can fix rejects with its error instead: a `provider:model` string Legion can't resolve fails the start, and a missing API key or provider setting, or a provider package built for another AI SDK version, fails the call.
 
 ### Over MCP
 
-Serve the same agent to MCP clients. MCP support needs the optional `@modelcontextprotocol/sdk` package next to Evoca:
+Serve the same agent to MCP clients. MCP support needs the optional `@modelcontextprotocol/sdk` package next to Legion:
 
 ```ts
-import { createMcpServer } from "@swmansion/evoca/mcp";
+import { createMcpServer } from "@swmansion/legion/mcp";
 
 const mcp = createMcpServer({ agent: SupportAgent, name: "my_app", version: "1.0.0" });
 
@@ -131,7 +131,7 @@ A session answers only the caller that opened it, told apart by token unless you
 - **Authorization.** Tools read the current user from `Vault` and authorize each call themselves, as a route handler would. `Vault` lives in the async context, so it follows a request into its agents, their sub-agents and parallel runs. Generated code can't read or change it, so it can't act as someone else or get at credentials kept there. It still picks the arguments, so check them: `track(orderId)` above passes the user along so `trackOrder` can refuse someone else's order.
 - **Long-lived agents.** `start(agent)` starts an agent that keeps its conversation across `agent.call(message)`. `agent.eval(code)` runs code in its sandbox without a model. Stop one with `agent.stop()`, or tie it to a lifetime with an `AbortSignal`. A turn that ends without an answer (its call given up on, the agent killed) keeps the steps it finished and a note that the request was dropped, so the next turn's model doesn't carry it out. If the store can't save the end of a turn, the row keeps what the store last had, and recovery can run the turn again, as after a crash. Each call's tools read the `Vault` of whoever made it. A `vault` passed to `start` or `resume` stays with the agent and wins over the caller's `Vault.run` values, so pass per-request values, like the signed-in user, with each call: `agent.call(message, { vault })`.
 - **Sub-agents.** With `agentTool({ agents })`, an agent's code hands subtasks to other agents, one at a time or in parallel. To split the work in your own code rather than leave it to the LLM, `parallel` runs several agents at once and `pipeline` feeds each agent's answer to the next. `humanTool({ handler })` lets an agent ask a person mid-task.
-- **Persistence.** Pass a `store` and an `agentId` and the conversation is saved and continued on the next start. `resume(agentId)` brings an agent back after a crash or deploy and finishes the turn it was in; `recoverInterrupted` does it for every interrupted run at boot. `MemoryStore` ships in the core and keeps the 10,000 conversations saved last (`maxConversations`), plus any a `MemoryRateLimiter` rule still counts, so starting conversations can't reset a limit. `PostgresStore` comes from `@swmansion/evoca/postgres` and takes a [`pg`](https://node-postgres.com) pool of at least two connections; run `migrate(pool)` first to create its table. Vault values, like the signed-in user, are not saved, so give `recoverInterrupted` a `startOptions` function that returns each recovered agent's `vault`.
+- **Persistence.** Pass a `store` and an `agentId` and the conversation is saved and continued on the next start. `resume(agentId)` brings an agent back after a crash or deploy and finishes the turn it was in; `recoverInterrupted` does it for every interrupted run at boot. `MemoryStore` ships in the core and keeps the 10,000 conversations saved last (`maxConversations`), plus any a `MemoryRateLimiter` rule still counts, so starting conversations can't reset a limit. `PostgresStore` comes from `@swmansion/legion/postgres` and takes a [`pg`](https://node-postgres.com) pool of at least two connections; run `migrate(pool)` first to create its table. Vault values, like the signed-in user, are not saved, so give `recoverInterrupted` a `startOptions` function that returns each recovered agent's `vault`.
 - **Several processes.** An agent lives in one process's memory, so with several processes on one store, serve each conversation from one process at a time. `PostgresStore` claims an agent's id for every model turn, so a turn that would overlap another process's fails with `ClaimedElsewhereError` instead of running twice. `eval` steps, which MCP's `repl` runs, take no claim, so route each MCP conversation to one process too. With `PostgresStore`, `recoverInterrupted` skips every turn a live process is running, so it's safe at every instance's boot, rolling deploys included. A turn whose process dies after boot recovery ran stays `running` until `recoverInterrupted` runs again or its id is started again, which closes it, so run `recoverInterrupted` on a timer too. A start under an id that a recovery in this process is finishing waits for that turn; aborting the start's `signal` gives up the wait. One that another process is recovering fails with `ClaimedElsewhereError`. Claims are session-level advisory locks, so they don't work through pgbouncer in transaction mode.
 - **Rate limiting.** Each user, IP or tenant gets caps on agents, tokens and code evaluations per time window, and on concurrent turns. A turn is checked before it runs, so a denied one never reaches the LLM. `MemoryRateLimiter` and `PostgresRateLimiter` implement the `RateLimiter` interface. The cap on concurrent turns counts the agents running in this process, unless `PostgresRateLimiter` gets an `isRunning` that knows about the others.
 - **Eval guard.** An `evalGuard` sees every snippet before it runs and can refuse it, for policy the sandbox cannot express. `llmGuard({ policy })` writes one from a policy in plain language.
@@ -143,7 +143,7 @@ A session answers only the caller that opened it, told apart by token unless you
 Defaults for all agents go in `configure`, each agent can override them in its definition, and each run in its options:
 
 ```ts
-import { configure, defineAgent, execute } from "@swmansion/evoca";
+import { configure, defineAgent, execute } from "@swmansion/legion";
 
 configure({ model: "openai:gpt-5.6-luna", maxIterations: 10, store });
 
@@ -157,7 +157,7 @@ const ResearchAgent = defineAgent({
 await execute(ResearchAgent, "What changed in Node 22?", { sandboxTimeout: 120_000 });
 ```
 
-`model` is a `provider:model` string, resolved through the [AI SDK](https://ai-sdk.dev) provider package of that name: `@ai-sdk/openai` comes with Evoca, and `anthropic:...` or `google:...` work once the application installs `@ai-sdk/anthropic` or `@ai-sdk/google`, Evoca's optional peers. Any other `@ai-sdk/<name>` package works if Evoca can import it. If it can't, as under pnpm with `hoist=false`, or the provider has another name, register it with `registerProvider(name, provider)`. It can also be an AI SDK model object, for [local models](https://ai-sdk.dev/providers/openai-compatible-providers) and custom settings, or a function that answers the request itself, which is how tests script an agent.
+`model` is a `provider:model` string, resolved through the [AI SDK](https://ai-sdk.dev) provider package of that name: `@ai-sdk/openai` comes with Legion, and `anthropic:...` or `google:...` work once the application installs `@ai-sdk/anthropic` or `@ai-sdk/google`, Legion's optional peers. Any other `@ai-sdk/<name>` package works if Legion can import it. If it can't, as under pnpm with `hoist=false`, or the provider has another name, register it with `registerProvider(name, provider)`. It can also be an AI SDK model object, for [local models](https://ai-sdk.dev/providers/openai-compatible-providers) and custom settings, or a function that answers the request itself, which is how tests script an agent.
 
 | Setting | Default | |
 | --- | --- | --- |
@@ -194,7 +194,7 @@ pnpm typecheck && pnpm lint
 
 ## Authors
 
-Evoca is created by Software Mansion, and is a port of [Legion](https://github.com/software-mansion/legion), its agent framework for Elixir.
+Legion for TypeScript is created by Software Mansion, and is a port of [Legion for Elixir](https://github.com/software-mansion/legion).
 
 Since 2012 [Software Mansion](https://swmansion.com) is a software agency with experience in building web and mobile apps as well as complex multimedia solutions. We are Core React Native Contributors, Elixir ecosystem experts, and live streaming and broadcasting technologies specialists. We can help you build your next dream product - [Hire us](https://swmansion.com/contact/projects).
 

@@ -162,7 +162,7 @@ describe.skipIf(!pool)("PostgresStore", () => {
         "a table name must be",
       );
     }
-    expect(new PostgresStore({ pool: database }).table).toBe("evoca_agents");
+    expect(new PostgresStore({ pool: database }).table).toBe("legion_agents");
     expect(
       new PostgresStore({ pool: database, persistenceFrequency: "step" }).persistenceFrequency,
     ).toBe("step");

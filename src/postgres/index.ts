@@ -41,14 +41,14 @@ interface PooledConnection extends Queryable {
   off?(event: "error", listener: (error: Error) => void): unknown;
 }
 
-/** What Evoca needs from a connection pool. A `pg.Pool` is one. */
+/** What Legion needs from a connection pool. A `pg.Pool` is one. */
 export interface PostgresPool extends Queryable {
   connect(): Promise<PooledConnection>;
   /** A `pg.Pool`'s settings: a store checks that `max` is at least 2. */
   readonly options?: { readonly max?: number };
 }
 
-const DEFAULT_TABLE = "evoca_agents";
+const DEFAULT_TABLE = "legion_agents";
 const CURRENT_VERSION = 1;
 
 function checkedTable(table: string | undefined): string {
@@ -62,7 +62,7 @@ function checkedTable(table: string | undefined): string {
 }
 
 export interface MigrationOptions {
-  /** Default `"evoca_agents"`. Must match the store's and the rate limiter's. */
+  /** Default `"legion_agents"`. Must match the store's and the rate limiter's. */
   table?: string;
   /** The schema version to end at. `migrate` defaults to the latest, `rollback` to none. */
   version?: number;
@@ -90,7 +90,7 @@ async function readVersion(connection: Queryable, table: string): Promise<number
 // Processes that migrate at once, as several booting together do, take
 // turns, and each reads the version the one before it left.
 async function lockedVersion(connection: Queryable, table: string): Promise<number> {
-  await connection.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`evoca_migrate:${table}`]);
+  await connection.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`legion_migrate:${table}`]);
   return readVersion(connection, table);
 }
 
@@ -98,7 +98,9 @@ async function lockedVersion(connection: Queryable, table: string): Promise<numb
  * Creates or upgrades the table the store and the rate limiter share.
  * Versioned and safe to run on every boot, by any number of processes at
  * once: only versions that have not run are applied, and the version reached
- * is recorded in the table's comment.
+ * is recorded in the table's comment. Other Legion implementations default to
+ * the same table name with other columns, so pick another `table` when one
+ * shares the database.
  */
 export async function migrate(pool: PostgresPool, options: MigrationOptions = {}): Promise<void> {
   const table = checkedTable(options.table);
@@ -183,7 +185,7 @@ async function inTransaction<Result>(
 
 export interface PostgresStoreOptions {
   pool: PostgresPool;
-  /** Default `"evoca_agents"`. */
+  /** Default `"legion_agents"`. */
   table?: string;
   /** `"step"` also saves after every evaluation result and recoverable error. Default `"turn"`. */
   persistenceFrequency?: PersistenceFrequency;
@@ -422,7 +424,7 @@ async function decodeRow(row: Record<string, unknown>): Promise<StorePayload> {
 
 export interface PostgresRateLimiterOptions {
   pool: PostgresPool;
-  /** The store's table. Default `"evoca_agents"`. */
+  /** The store's table. Default `"legion_agents"`. */
   table?: string;
   /**
    * Whether an agent whose row says `running` is still alive, for

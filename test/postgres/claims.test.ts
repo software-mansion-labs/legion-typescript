@@ -283,7 +283,7 @@ describe.skipIf(!pool)("turn claims on Postgres", () => {
   });
 
   test("a claims connection that breaks is logged, and the next claim takes a fresh one", async () => {
-    const name = `evoca-claims-${crypto.randomUUID()}`;
+    const name = `legion-claims-${crypto.randomUUID()}`;
     const broken = otherPool(2, name);
     const store = new PostgresStore({ pool: broken, table });
     const agentId = uniqueId();

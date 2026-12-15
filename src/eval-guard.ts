@@ -135,7 +135,7 @@ const VERDICT_SCHEMA = {
 export interface LlmGuardOptions {
   /** What to deny, in plain language. Default: `llmGuard.defaultPolicy`. */
   policy?: string;
-  /** The reviewing model. Default: the `model` given to `configure`, else Evoca's default, whatever the agent runs on. */
+  /** The reviewing model. Default: the `model` given to `configure`, else Legion's default, whatever the agent runs on. */
   model?: ModelReference;
 }
 
