@@ -120,6 +120,7 @@ describe("resolveConfig", () => {
       maxRetries: 3,
       sandboxTimeout: 60_000,
       sandboxMaxMemory: 256_000_000,
+      maxToolCalls: 1_000,
       bindingScope: "turn",
       maxMessageLength: 40_000,
       maxBindingsBytes: 10_000_000,
@@ -130,14 +131,18 @@ describe("resolveConfig", () => {
   });
 
   test("layers the configured defaults, the agent's settings, then the overrides", () => {
-    configure({ maxIterations: 4, maxRetries: 1, sandboxTimeout: 1_000 });
+    configure({ maxIterations: 4, maxRetries: 1, sandboxTimeout: 1_000, maxToolCalls: 10 });
     try {
       expect(
-        resolveConfig({ maxRetries: 2, sandboxTimeout: 2_000 }, { sandboxTimeout: 3_000 }),
+        resolveConfig(
+          { maxRetries: 2, sandboxTimeout: 2_000, maxToolCalls: 20 },
+          { sandboxTimeout: 3_000 },
+        ),
       ).toMatchObject({
         maxIterations: 4,
         maxRetries: 2,
         sandboxTimeout: 3_000,
+        maxToolCalls: 20,
       });
     } finally {
       configure({});
@@ -172,6 +177,9 @@ describe("resolveConfig", () => {
     expect(resolveConfig({ maxRetries: 0 }).maxRetries).toBe(0);
     expect(() => resolveConfig({ maxSubAgents: -1 })).toThrow(
       /expected maxSubAgents to be a non-negative integer/,
+    );
+    expect(() => resolveConfig({ maxToolCalls: 0 })).toThrow(
+      /expected maxToolCalls to be a positive integer or Infinity/,
     );
     expect(() => resolveConfig({ toolDocs: "never" as never })).toThrow(
       /expected toolDocs to be "inline" or "on_demand"/,

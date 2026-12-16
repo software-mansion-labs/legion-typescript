@@ -292,6 +292,7 @@ describe("generated code cannot touch the vault", () => {
         bindings: undefined,
         timeout: 10_000,
         maxMemory: 64_000_000,
+        maxToolCalls: 1_000,
       }),
     );
 

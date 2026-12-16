@@ -202,6 +202,7 @@ describe("the sandbox from dist", () => {
       bindings: undefined,
       timeout: 5_000,
       maxMemory: 32_000_000,
+      maxToolCalls: 1_000,
     };
 
     assert.deepEqual(

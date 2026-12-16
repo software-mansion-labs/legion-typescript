@@ -15,8 +15,10 @@ export interface ToolDefinition<Functions extends ToolFunctions> {
    * authorize every call inside it: the code picks the arguments.
    *
    * Functions run on the host's event loop. A synchronous one that blocks
-   * blocks the whole process, and an evaluation's timeout cannot stop it, so
-   * make anything slow `async` and pass `Vault.signal()` on to what it awaits.
+   * stalls the whole process. An evaluation's timeout stops no call, sync or
+   * async, and the call holds the evaluation's slot until it returns. So make
+   * anything slow `async` and pass `Vault.signal()` on to what it awaits; the
+   * signal aborts when the evaluation ends.
    */
   functions: Functions;
   /**

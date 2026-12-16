@@ -85,7 +85,7 @@ export const JAVASCRIPT_PRELUDE = String.raw`
         if (values[index] === undefined) missing[missing.length] = index;
       }
       var request = stringify({ tool: toolName, function: functionName, arguments: values, missing: missing }, wireReplacer);
-      var response = parse(await host(request));
+      var response = parse(await host(request, toolName + "." + functionName));
       if (response.ok) return response.value;
       throw new NativeError(response.error);
     };

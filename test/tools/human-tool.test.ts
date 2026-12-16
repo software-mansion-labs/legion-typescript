@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { defineAgent, execute, humanTool, start } from "../../src/index.js";
+import { configure, defineAgent, execute, humanTool, start } from "../../src/index.js";
 import {
   evalAndComplete,
   evalAndContinue,
@@ -82,16 +82,24 @@ describe("HumanTool.ask", () => {
     expect(String(withdrawn)).toContain("timed out waiting for human response after 50ms");
   });
 
-  test("the sandbox timeout still applies while it waits", async () => {
-    const agent = await start(asking({ handler: () => new Promise(() => {}) }), {
-      sandboxTimeout: 100,
-    });
-    const result = await agent.eval('return HumanTool.ask("anyone?")');
-    await agent.stop();
-    expect(result).toMatchObject({
-      status: "error",
-      text: expect.stringContaining("timed out after 100 ms"),
-    });
+  test("the sandbox timeout still applies while it waits, and frees the evaluation's slot", async () => {
+    configure({ maxConcurrentEvaluations: 1 });
+    try {
+      for (const timeout of [undefined, 60_000]) {
+        const agent = await start(asking({ handler: () => new Promise(() => {}), timeout }), {
+          sandboxTimeout: 100,
+        });
+        const result = await agent.eval('return HumanTool.ask("anyone?")');
+        expect(result).toMatchObject({
+          status: "error",
+          text: expect.stringContaining("timed out after 100 ms"),
+        });
+        expect(await agent.eval("return 1")).toMatchObject({ status: "ok" });
+        await agent.stop();
+      }
+    } finally {
+      configure({});
+    }
   });
 
   test("a handler's failure reaches the agent as an error", async () => {

@@ -10,8 +10,8 @@ import { EvalFlags, JSException, MAX_STACK_SIZE, QuickJS } from "quickjs-wasi";
 if (!parentPort) throw new Error("javascript-worker must run as a worker thread");
 const port = parentPort;
 
-/** @type {{ wasm: WebAssembly.Module, prelude: string, setup: string, code: string, maxMemory: number | null }} */
-const { wasm, prelude, setup, code, maxMemory } = workerData;
+/** @type {{ wasm: WebAssembly.Module, prelude: string, setup: string, code: string, maxMemory: number | null, maxToolCalls: number }} */
+const { wasm, prelude, setup, code, maxMemory, maxToolCalls } = workerData;
 
 const PENDING = 0;
 const SOURCE_NAME = "<input>";
@@ -30,6 +30,7 @@ let lengthInFlight = 0;
 /** @type {Map<number, number>} */
 const requestLengths = new Map();
 let nextCallId = 0;
+let toolCalls = 0;
 let finished = false;
 
 // In order: a call that does not fit waits, and so do the ones after it.
@@ -78,8 +79,9 @@ try {
   });
 
   // The guest's only door: text in, a promise of text out. The host answers
-  // on its own time, so the guest can have several calls in flight.
-  const hostBridge = runtime.newFunction("host", (requestHandle) => {
+  // on its own time, so the guest can have several calls in flight. The
+  // prelude also passes the tool function's name, for the errors given here.
+  const hostBridge = runtime.newFunction("host", (requestHandle, labelHandle) => {
     const deferred = runtime.newPromise();
     const request = requestHandle.toString();
     if (request.length > MAX_REQUEST_LENGTH) {
@@ -87,6 +89,12 @@ try {
       deferred.resolve(runtime.newString(JSON.stringify({ ok: false, error })));
       return deferred.handle;
     }
+    if (toolCalls >= maxToolCalls) {
+      const error = `${labelHandle.toString()}: this execution reached its limit of ${maxToolCalls} tool calls; narrow the query, pass a list to a function that takes one, or split the work across executions`;
+      deferred.resolve(runtime.newString(JSON.stringify({ ok: false, error })));
+      return deferred.handle;
+    }
+    toolCalls++;
     const id = nextCallId++;
     pendingCalls.set(id, deferred);
     waitingCalls.push({ id, request });

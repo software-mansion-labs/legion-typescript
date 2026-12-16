@@ -8,11 +8,16 @@ import {
   type EvalResult,
   type RunningAgent,
   start,
+  Telemetry,
+  type TelemetryEvent,
+  type Tool,
+  Vault,
 } from "../src/index.js";
 import {
   evalAndComplete,
   evalAndContinue,
   resultValue,
+  returns,
   scriptedModel,
 } from "./support/scripted-model.js";
 import { eventually, sleep } from "./support/stores.js";
@@ -47,7 +52,56 @@ const NestingAgent = defineAgent({
   tools: [agentTool({ agents: [NestedChildAgent] })],
 });
 
+interface Gate {
+  opened: Promise<void>;
+  open: () => void;
+}
+
+function gate(): Gate {
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { opened, open };
+}
+
+const pending = { running: 0, peak: 0, gate: gate() };
+const Pending = defineTool({
+  name: "Pending",
+  description: "wait(), untilAborted(), running()",
+  functions: {
+    wait: async () => {
+      pending.running++;
+      pending.peak = Math.max(pending.peak, pending.running);
+      try {
+        await pending.gate.opened;
+      } finally {
+        pending.running--;
+      }
+    },
+    untilAborted: async () => {
+      const signal = Vault.signal();
+      pending.running++;
+      pending.peak = Math.max(pending.peak, pending.running);
+      try {
+        await new Promise((_resolve, reject) =>
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+        );
+      } finally {
+        pending.running--;
+      }
+    },
+    running: () => pending.running,
+  },
+});
+const PendingAgent = defineAgent({
+  name: "PendingAgent",
+  description: "Leaves tool calls running.",
+  tools: [Pending],
+});
+
 const running: RunningAgent[] = [];
+const detachers: (() => void)[] = [];
 const textOf = (result: EvalResult): string =>
   "text" in result ? result.text : `rate limited: ${result.violations.join(", ")}`;
 
@@ -62,9 +116,15 @@ async function started(
 beforeEach(() => {
   busy.now = 0;
   busy.peak = 0;
+  pending.running = 0;
+  pending.peak = 0;
+  pending.gate = gate();
 });
 
-afterEach(() => {
+afterEach(async () => {
+  for (const detach of detachers.splice(0)) detach();
+  pending.gate.open();
+  await eventually(() => pending.running === 0);
   for (const agent of running.splice(0)) agent.kill();
   configure({});
 });
@@ -256,5 +316,165 @@ describe("maxEvaluationsPerPrincipal", () => {
     expect(() => configure({ maxEvaluationsPerPrincipal: 0 })).toThrow(
       "expected maxEvaluationsPerPrincipal to be a positive integer",
     );
+  });
+});
+
+describe("an evaluation's tool calls", () => {
+  const MANY_WAITING = "await Promise.all(Array.from({ length: 200 }, () => Pending.wait()))";
+
+  test("hold its slot until they settle, after the evaluation timed out", async () => {
+    configure({ maxConcurrentEvaluations: 1 });
+    const holder = await started(PendingAgent, { sandboxTimeout: 200 });
+    const next = await started(PendingAgent, { sandboxTimeout: 5_000 });
+    const probe = await started(PendingAgent, { sandboxTimeout: 300 });
+
+    expect(textOf(await holder.eval("await Pending.wait()"))).toContain(
+      "timed out after 200 ms and was killed",
+    );
+    expect(pending.running).toBe(1);
+    const waiting = next.eval("return Pending.running()");
+    expect(textOf(await probe.eval("return 1"))).toContain(
+      "timed out after 300 ms waiting for the host",
+    );
+
+    pending.gate.open();
+    expect(resultValue(textOf(await waiting))).toBe(0);
+  });
+
+  test("count against their principal's share until they settle", async () => {
+    configure({ maxConcurrentEvaluations: 4 });
+    const agents = await Promise.all(
+      Array.from({ length: 3 }, () => started(PendingAgent, { sandboxTimeout: 200 })),
+    );
+    const third = agents[2] as RunningAgent;
+    const timedOut = await Promise.all(
+      agents
+        .slice(0, 2)
+        .map((agent) => asPrincipal("mallory", () => agent.eval("await Pending.wait()"))),
+    );
+    expect(timedOut.map(textOf).every((text) => text.includes("was killed"))).toBe(true);
+
+    expect(textOf(await asPrincipal("mallory", () => third.eval("return 1")))).toContain(
+      "it did not run",
+    );
+    expect((await asPrincipal("ada", () => third.eval("return 2"))).status).toBe("ok");
+    pending.gate.open();
+    expect((await asPrincipal("mallory", () => third.eval("return 3"))).status).toBe("ok");
+  });
+
+  test("that pass Vault.signal() on free the slot as soon as the evaluation is over", async () => {
+    configure({ maxConcurrentEvaluations: 1 });
+    const agent = await started(PendingAgent, { sandboxTimeout: 200 });
+    const code = "await Promise.all(Array.from({ length: 8 }, () => Pending.untilAborted()))";
+    for (let round = 0; round < 5; round++) {
+      expect(textOf(await agent.eval(code))).toContain("timed out after 200 ms and was killed");
+    }
+    expect(pending.peak).toBe(8);
+  });
+
+  test("never have more than 32 in flight across evaluations that time out one after another", async () => {
+    configure({ maxConcurrentEvaluations: 1 });
+    const agent = await started(PendingAgent, { sandboxTimeout: 200 });
+    expect(textOf(await agent.eval(MANY_WAITING))).toContain("was killed");
+    for (let round = 0; round < 4; round++) {
+      expect(textOf(await agent.eval(MANY_WAITING))).toContain("it did not run");
+    }
+    expect(pending.running).toBe(32);
+
+    pending.gate.open();
+    await eventually(() => pending.running === 0);
+    pending.gate = gate();
+    expect(textOf(await agent.eval(MANY_WAITING))).toContain("was killed");
+    expect(pending.peak).toBe(32);
+  });
+
+  test("still running sandboxTimeout after their evaluation ended are reported once", async () => {
+    const events: TelemetryEvent[] = [];
+    detachers.push(
+      Telemetry.attach(
+        (event) => event.name === "sandbox.tool_calls_overdue" && void events.push(event),
+      ),
+    );
+    const agent = await started(PendingAgent, { sandboxTimeout: 100 });
+
+    // Its report would be due before the next evaluation's.
+    expect(textOf(await agent.eval("await Pending.wait()"))).toContain("was killed");
+    pending.gate.open();
+    await eventually(() => pending.running === 0);
+    pending.gate = gate();
+
+    expect(
+      textOf(await agent.eval("await Promise.all([Pending.wait(), Pending.wait()])")),
+    ).toContain("was killed");
+    await eventually(() => events.length > 0);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      measurements: { toolCalls: 2 },
+      metadata: { agent: "PendingAgent", agentId: agent.id, running: { "Pending.wait": 2 } },
+    });
+  });
+
+  test("leave a tool passed by name the tool itself", async () => {
+    const Named: Tool = defineTool({
+      name: "Named",
+      description: "same(tool)",
+      functions: { same: (tool: unknown) => tool === Named },
+    });
+    const agent = await started(
+      defineAgent({ name: "NamingAgent", description: "Passes tools around.", tools: [Named] }),
+    );
+    expect(resultValue(textOf(await agent.eval("return Named.same(Named)")))).toBe(true);
+    expect(textOf(await agent.eval("return Help.help(Named)"))).toContain("same(tool)");
+  });
+
+  test("of AgentTool.stop stop waiting on the sub-agent when the evaluation ends", async () => {
+    configure({ maxConcurrentEvaluations: 1 });
+    const turn = gate();
+    const SlowChildAgent = defineAgent({
+      name: "SlowChildAgent",
+      description: "Takes its time.",
+      model: async () => {
+        await turn.opened;
+        return { object: returns("done") };
+      },
+    });
+    const ParentAgent = defineAgent({
+      name: "StoppingParentAgent",
+      description: "Stops a sub-agent.",
+      tools: [agentTool({ agents: [SlowChildAgent] })],
+      bindingScope: "conversation",
+      sandboxTimeout: 200,
+    });
+    const parent = await started(ParentAgent);
+    const other = await started(PendingAgent, { sandboxTimeout: 300 });
+    await parent.eval('child = (await AgentTool.start(SlowChildAgent, "long task")).id');
+
+    expect(textOf(await parent.eval("await AgentTool.stop(child)"))).toContain(
+      "timed out after 200 ms and was killed",
+    );
+    expect((await other.eval("return 2")).status).toBe("ok");
+    turn.open();
+  });
+
+  test("of a sub-agent run on the slot of the evaluation that delegated to it", async () => {
+    configure({ maxConcurrentEvaluations: 1 });
+    const WorkingChildAgent = defineAgent({
+      name: "WorkingChildAgent",
+      description: "Uses a tool.",
+      tools: [Track],
+      model: async () => ({ object: evalAndComplete("await Track.hold(10); return 2") }),
+    });
+    const DelegatingAgent = defineAgent({
+      name: "DelegatingAgent",
+      description: "Delegates.",
+      tools: [agentTool({ agents: [WorkingChildAgent] })],
+    });
+    const agent = await started(DelegatingAgent);
+    const text = textOf(
+      await agent.eval(
+        'return AgentTool.parallel([[WorkingChildAgent, "a"], [WorkingChildAgent, "b"]])',
+      ),
+    );
+    expect(resultValue(text)).toEqual({ status: "ok", result: ["2", "2"] });
   });
 });
