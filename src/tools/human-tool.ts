@@ -59,7 +59,12 @@ Only works under \`eval_and_continue\` - the answer comes back to you as the eva
         }
 
         if (options.timeout === undefined) {
-          return options.handler(question, { agentId: scope.agent?.agentId, signal: scope.signal });
+          return abortable(
+            Promise.resolve().then(() =>
+              options.handler(question, { agentId: scope.agent?.agentId, signal: scope.signal }),
+            ),
+            scope.signal,
+          );
         }
 
         const expiry = new AbortController();
@@ -78,7 +83,7 @@ Only works under \`eval_and_continue\` - the answer comes back to you as the eva
             Promise.resolve().then(() =>
               options.handler(question, { agentId: scope.agent?.agentId, signal }),
             ),
-            expiry.signal,
+            signal,
           );
         } finally {
           clearTimeout(timer);

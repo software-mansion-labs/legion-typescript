@@ -19,8 +19,12 @@ import { currentScope } from "./vault.js";
  * - `mcp.call` - one `repl` or `help` call over MCP. Metadata: `agent`,
  *   `sessionId`, and `code` or `tool`; stop adds `success` and `error`.
  *
- * Single events: `eval_guard.denied` (`agent`, `guard`, `code`, `reason`) and
- * `rate_limit.exceeded` (`agent`, `identity`, `policy`, `usage`, `violations`).
+ * Single events: `eval_guard.denied` (`agent`, `guard`, `code`, `reason`),
+ * `rate_limit.exceeded` (`agent`, `identity`, `policy`, `usage`, `violations`)
+ * and `sandbox.tool_calls_overdue`, once per evaluation whose tool calls are
+ * still running `sandboxTimeout` after it ended (measurements: `toolCalls`,
+ * the count still running; metadata: `agent` and `running`, as
+ * `{ "OrdersTool.track": 2 }`).
  *
  * `agent` is the agent's name. Every event fired inside an agent also carries
  * `agentId`, and `parentAgentId` for a sub-agent.
@@ -49,7 +53,7 @@ const CATEGORY_PREFIXES: Record<TelemetryCategory, string> = {
   message: "agent.message.",
   iteration: "iteration.",
   llm: "llm.request.",
-  sandbox: "sandbox.eval.",
+  sandbox: "sandbox.",
   mcp: "mcp.call.",
 };
 
@@ -200,6 +204,12 @@ function eventLine(event: TelemetryEvent): { text: string; level?: Level } | und
       return outcome("    eval:stop");
     case "sandbox.eval.exception":
       return failed("    eval:exception");
+    case "sandbox.tool_calls_overdue": {
+      const running = Object.entries((metadata.running ?? {}) as Record<string, number>)
+        .map(([label, calls]) => `${label}=${calls}`)
+        .join(" ");
+      return { text: `    eval:tool_calls_overdue ${agent} ${running}`, level: "warn" };
+    }
     case "mcp.call.start":
       return "code" in metadata
         ? { text: `mcp:call:start ${agent}\n${indent(String(metadata.code))}` }

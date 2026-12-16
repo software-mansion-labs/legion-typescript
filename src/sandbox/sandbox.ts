@@ -13,7 +13,10 @@ export interface EvalRequest {
   code: string;
   /** Tools the code may call. They are the only way out of the sandbox. */
   tools: readonly SandboxTool[];
-  /** Host objects the code may pass to tools by name, such as sub-agents. */
+  /**
+   * Host objects the code may pass to tools by name, such as sub-agents. A
+   * tool's name stands for the tool unless one of these has that name.
+   */
   references: readonly SandboxReference[];
   /** State left by an earlier evaluation, or `undefined` for a fresh one. */
   bindings: unknown;
@@ -21,6 +24,8 @@ export interface EvalRequest {
   timeout: number;
   /** Bytes, or `Infinity`. */
   maxMemory: number;
+  /** Tool calls, or `Infinity`. A call past it fails in the code without reaching its tool. */
+  maxToolCalls: number;
   /** Aborting stops the evaluation at once and rejects with the signal's reason. */
   signal?: AbortSignal;
 }
@@ -52,7 +57,7 @@ export interface Sandbox {
   readonly codeFence: string;
   /** Returns why `code` cannot run, before any guard or evaluation sees it. */
   check(code: string): string | undefined;
-  /** Enforcing `timeout`, `maxMemory` and `signal` is the sandbox's job. */
+  /** Enforcing `timeout`, `maxMemory`, `maxToolCalls` and `signal` is the sandbox's job. */
   execute(request: EvalRequest): Promise<EvalOutcome>;
   /** Names of the variables in `bindings`, shown to the model after each evaluation. */
   bindingNames(bindings: unknown): string[];

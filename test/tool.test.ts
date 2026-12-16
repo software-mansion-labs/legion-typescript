@@ -215,6 +215,7 @@ describe("definition", () => {
       bindings: undefined,
       timeout: 5_000,
       maxMemory: 32_000_000,
+      maxToolCalls: 1_000,
     });
     expect(outcome.ok).toBe(true);
     const names = (outcome as { value: string[] }).value;

@@ -12,10 +12,12 @@ The first release: a TypeScript port of [Legion for Elixir](https://github.com/s
   - Any [AI SDK](https://ai-sdk.dev) model: a `provider:model` string, a model object, or a function
   - A setup no request can fix, such as a model string Legion can't resolve or a missing API key, rejects with its cause instead of being retried. A provider's answer, a refused key included, is a failed request and is asked again
   - `@ai-sdk/anthropic` and `@ai-sdk/google` are optional peers, so `anthropic:` and `google:` strings resolve under pnpm too
-- **Sandbox** - code runs in QuickJS compiled to WebAssembly, each evaluation in a fresh VM on its own worker thread, with time and memory limits; tools are the only way out
+- **Sandbox** - code runs in QuickJS compiled to WebAssembly, each evaluation in a fresh VM on its own worker thread, with time, memory and tool-call limits; tools are the only way out
   - `maxConcurrentEvaluations` caps the evaluations a process runs at once (default: one per CPU). Sub-agents' evaluations run on their parent's slot, so a parent waiting on a long-lived sub-agent doesn't deadlock, and one slot can carry up to 1 + `maxSubAgents` + `maxSubAgents`² sandboxes when sub-agents delegate once more
   - `maxEvaluationsPerPrincipal` caps the ones an MCP caller runs at once (default: half of them, at least 1); calls without a principal have no cap of their own
   - An evaluation keeps at most 32 tool calls in flight, and one call's arguments may take 10,000,000 characters as JSON
+  - `maxToolCalls` caps the tool calls of one evaluation (default 1,000). Later ones fail in the code without reaching your tools
+  - A tool call keeps its evaluation's slot taken until it returns, even after the evaluation times out, so the next evaluation that needs a slot waits for it instead of adding more calls on the host. `sandbox.tool_calls_overdue` reports calls still running `sandboxTimeout` after their evaluation ended
 - **MCP server** - `createMcpServer` from `@swmansion/legion/mcp` serves an agent to Claude Code, Cursor and other MCP hosts as `repl` and `help` tools, over stdio or Streamable HTTP
   - `authenticate`, `allowedOrigins`, and a `session` callback choosing the agent, vault and rate limits per call
   - A session answers only the principal that opened it; `maxSessions` (100) and `maxSessionsPerPrincipal` (20) cap how many are open

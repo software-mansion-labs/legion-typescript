@@ -43,7 +43,7 @@ export function asPrincipal<Result>(principal: string | undefined, work: () => R
  * what started it is over, as for a long-lived sub-agent: waiting for
  * another slot would deadlock once every slot's code waits on a sub-agent.
  * So one slot can carry an evaluation and those of its descendants, and it
- * frees up when the last of them ends.
+ * frees up when the last of them ends and nothing retains it.
  */
 export async function inEvaluationSlot<Result>(
   signal: AbortSignal | undefined,
@@ -70,6 +70,24 @@ export async function inEvaluationSlot<Result>(
   const slot = await waitForSlot(principal, agent?.parentAgentId, signal, timeout);
   if (!slot) return undefined;
   return onSlot(slot, agent?.agentId, () => work(timeout - (Date.now() - waitStarted)));
+}
+
+/**
+ * Keeps the slot of the evaluation the caller runs in taken, as one more
+ * evaluation on it would, until the returned function is called. Does
+ * nothing outside a taken slot.
+ */
+export function retainSlot(): () => void {
+  const slot = heldSlot.getStore();
+  if (slot === undefined || slot.evaluations === 0) return () => {};
+  slot.evaluations++;
+  let retained = true;
+  return () => {
+    if (!retained) return;
+    retained = false;
+    slot.evaluations--;
+    if (slot.evaluations === 0) release(slot);
+  };
 }
 
 // `slot` already counts `work`, and is freed once no evaluation on it is left.

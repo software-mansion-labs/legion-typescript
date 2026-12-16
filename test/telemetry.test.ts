@@ -169,6 +169,19 @@ describe("the default logger", () => {
     expect(lines.filter((line) => line.text.startsWith("| "))).toHaveLength(2);
   });
 
+  test("warns about tool calls still running after their evaluation", () => {
+    configure({ logger });
+    detachers.push(Telemetry.attachDefaultLogger({ events: ["sandbox"] }));
+    Telemetry.emit(
+      "sandbox.tool_calls_overdue",
+      { toolCalls: 3 },
+      { agent: "X", running: { "Orders.track": 2, "Orders.list": 1 } },
+    );
+    expect(lines).toEqual([
+      { level: "warn", text: "|      eval:tool_calls_overdue X Orders.track=2 Orders.list=1" },
+    ]);
+  });
+
   test("warns about an event it does not know instead of failing", () => {
     configure({ logger });
     detachers.push(Telemetry.attachDefaultLogger());

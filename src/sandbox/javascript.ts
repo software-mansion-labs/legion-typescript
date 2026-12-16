@@ -32,8 +32,9 @@ const CONSTRAINTS = `\
  * network or timers - and everything crosses the boundary as JSON text. Each
  * evaluation gets a fresh guest on its own thread, so a busy one never blocks
  * the host; the host stops one that outlives its timeout by terminating the
- * thread, wherever it is - in a loop, or awaiting a tool - and the guest's
- * allocator refuses memory past `maxMemory`.
+ * thread, wherever it is - in a loop, or awaiting a tool - the guest's
+ * allocator refuses memory past `maxMemory`, and the thread refuses the tool
+ * calls past `maxToolCalls` itself, so they never reach the host.
  *
  * Variables are the globals the code creates, kept between evaluations as
  * JSON: functions and declared (`const`, `let`, `var`) variables do not
@@ -65,6 +66,9 @@ export const javascriptSandbox: Sandbox = {
     if (!(request.maxMemory > 0)) {
       throw new RangeError("maxMemory must be a positive number of bytes, or Infinity");
     }
+    if (!(request.maxToolCalls >= 0)) {
+      throw new RangeError("maxToolCalls must be a non-negative number, or Infinity");
+    }
     request.signal?.throwIfAborted();
     return evaluate(request, await guestModule());
   },
@@ -83,8 +87,8 @@ function guestModule(): Promise<WebAssembly.Module> {
 function evaluate(request: EvalRequest, wasm: WebAssembly.Module): Promise<EvalOutcome> {
   const tools = new Map(request.tools.map((tool) => [tool.name, tool]));
   const references = new Map<string, unknown>([
-    ...request.references.map((reference): [string, unknown] => [reference.name, reference]),
     ...tools,
+    ...request.references.map((reference): [string, unknown] => [reference.name, reference]),
   ]);
 
   const setup = JSON.stringify(
@@ -107,6 +111,7 @@ function evaluate(request: EvalRequest, wasm: WebAssembly.Module): Promise<EvalO
       setup,
       code: request.code,
       maxMemory: finiteMemory ? request.maxMemory : null,
+      maxToolCalls: request.maxToolCalls,
     },
     stdout: true,
     stderr: true,

@@ -30,6 +30,8 @@ export interface AgentConfig {
   sandboxTimeout: number;
   /** Bytes one evaluation may allocate. Default 256 000 000. */
   sandboxMaxMemory: number;
+  /** Tool calls one evaluation may make; later ones fail without reaching the tool. Default 1 000. */
+  maxToolCalls: number;
   /** Milliseconds one model request may take before it is aborted and retried. Default 300 000. */
   thinkingTimeout: number;
   /** Vets generated code before it runs. Default: none. */
@@ -79,7 +81,8 @@ export interface Configuration extends Partial<AgentConfig> {
    * wait counts against their `sandboxTimeout`. Each one can hold
    * `sandboxMaxMemory` in its guest and twice that in its worker, and the
    * evaluations its sub-agents run meanwhile share its slot, which stays
-   * taken until the last of them ends: up to 1 + `maxSubAgents` +
+   * taken until the last of them ends and their tool calls return, past
+   * their timeouts if need be: up to 1 + `maxSubAgents` +
    * `maxSubAgents`^2 sandboxes a slot when sub-agents delegate in turn. So
    * lower this where memory is tight. Default: the CPUs,
    * `os.availableParallelism()`.
@@ -104,6 +107,7 @@ export const DEFAULT_CONFIG: AgentConfig = {
   maxRetries: 3,
   sandboxTimeout: 60_000,
   sandboxMaxMemory: 256_000_000,
+  maxToolCalls: 1_000,
   thinkingTimeout: 300_000,
   evalGuard: undefined,
   bindingScope: "turn",
@@ -148,6 +152,7 @@ const POSITIVE_LIMITS = [
   "subAgentIdleTimeout",
   "sandboxTimeout",
   "sandboxMaxMemory",
+  "maxToolCalls",
   "thinkingTimeout",
 ] as const;
 

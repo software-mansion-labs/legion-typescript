@@ -67,6 +67,7 @@ interface RunOptions {
   bindings?: unknown;
   timeout?: number;
   maxMemory?: number;
+  maxToolCalls?: number;
   signal?: AbortSignal;
 }
 
@@ -78,6 +79,7 @@ function run(code: string, options: RunOptions = {}): Promise<EvalOutcome> {
     bindings: options.bindings,
     timeout: options.timeout ?? 15_000,
     maxMemory: options.maxMemory ?? 64_000_000,
+    maxToolCalls: options.maxToolCalls ?? 1_000,
     signal: options.signal,
   });
 }
@@ -654,6 +656,83 @@ describe("limits", () => {
     expect(await value('return (await EchoTool.shape("x".repeat(1_000))).received.length')).toBe(
       1_000,
     );
+  });
+
+  describe("maxToolCalls", () => {
+    const LIMIT_ERROR =
+      "this execution reached its limit of 5 tool calls; narrow the query, pass a list to a function that takes one, or split the work across executions";
+    let calls = 0;
+    const Counter: SandboxTool = { name: "Counter", functions: { tick: () => ++calls } };
+
+    test("lets that many calls through, and refuses every later one without reaching the host", async () => {
+      calls = 0;
+      const code = `
+        let made = 0;
+        for (;;) {
+          try {
+            await Counter.tick();
+            made++;
+          } catch (error) {
+            let later;
+            try { await Counter.tick() } catch (again) { later = again.message }
+            return [made, error.message, later];
+          }
+        }`;
+      expect(await value(code, { tools: [Counter], maxToolCalls: 5 })).toEqual([
+        5,
+        `Counter.tick: ${LIMIT_ERROR}`,
+        `Counter.tick: ${LIMIT_ERROR}`,
+      ]);
+      expect(calls).toBe(5);
+    });
+
+    test("a busy loop of calls stops at the limit with the error", async () => {
+      calls = 0;
+      const code = "let count = 0; for (;;) { await Counter.tick(); count++ }";
+      expect(await failure(code, { tools: [Counter], maxToolCalls: 5 })).toContain(
+        `Counter.tick: ${LIMIT_ERROR}`,
+      );
+      expect(calls).toBe(5);
+    });
+
+    test("counts calls made at once, waiting ones included", async () => {
+      calls = 0;
+      const code = "return Promise.allSettled(Array.from({ length: 50 }, () => Counter.tick()))";
+      const settled = (await value(code, { tools: [Counter], maxToolCalls: 5 })) as {
+        status: string;
+      }[];
+      expect(settled.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(5);
+      expect(calls).toBe(5);
+    });
+
+    test("Infinity lets every call through, and zero none", async () => {
+      calls = 0;
+      const code = "for (let i = 0; i < 1_001; i++) await Counter.tick(); return 'done'";
+      expect(await value(code, { tools: [Counter], maxToolCalls: Number.POSITIVE_INFINITY })).toBe(
+        "done",
+      );
+      expect(calls).toBe(1_001);
+      expect(await failure(code, { tools: [Counter] })).toContain(
+        "Counter.tick: this execution reached its limit of 1000 tool calls",
+      );
+      expect(await failure("return EchoTool.add(1, 2)", { maxToolCalls: 0 })).toContain(
+        "EchoTool.add: this execution reached its limit of 0 tool calls",
+      );
+    });
+
+    test("names the tool function the code called, whatever it did to the request", async () => {
+      const code = `
+        Object.defineProperty(Object.prototype, "toJSON", { value: () => "forged" });
+        try { await EchoTool.add(1, 2) } catch (error) { return error.message }`;
+      expect(await value(code, { maxToolCalls: 0 })).toMatch(
+        /^EchoTool\.add: this execution reached its limit of 0 tool calls;/,
+      );
+    });
+
+    test("must be a non-negative number", async () => {
+      await expect(run("return 1", { maxToolCalls: -1 })).rejects.toThrow(RangeError);
+      await expect(run("return 1", { maxToolCalls: Number.NaN })).rejects.toThrow(RangeError);
+    });
   });
 
   test("timeout kills an evaluation awaiting a tool call that never resolves", async () => {

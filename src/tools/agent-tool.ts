@@ -1,3 +1,4 @@
+import { abortable } from "../abort.js";
 import type { Agent } from "../agent.js";
 import { execute, type ParallelResult, parallel, start } from "../api.js";
 import { inspect } from "../messages.js";
@@ -130,7 +131,7 @@ export function agentTool(options: AgentToolOptions): Tool {
       },
 
       async stop(id: string): Promise<void> {
-        await owned(id).stop();
+        await abortable(owned(id).stop(), currentScope().signal);
       },
     },
   });
