@@ -26,6 +26,7 @@ const outcome = await javascriptSandbox.execute({
   bindings: undefined,
   timeout: 5_000,
   maxMemory: 32_000_000,
+  maxToolCalls: 1_000,
 });
 assert.equal(outcome.ok, true, outcome.error);
 assert.equal(outcome.value, 42);

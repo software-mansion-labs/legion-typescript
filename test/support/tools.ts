@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { defineAgent, defineTool, Vault } from "../../src/index.js";
 
 export const MathTool = defineTool({
@@ -24,8 +25,7 @@ export const SlowTool = defineTool({
   name: "SlowTool",
   description: "SlowTool - waits.\n\n- `wait(milliseconds)` - resolves after that long.",
   functions: {
-    wait: (milliseconds: number) =>
-      new Promise((resolve) => setTimeout(() => resolve("waited"), milliseconds)),
+    wait: (milliseconds: number) => delay(milliseconds, "waited", { signal: Vault.signal() }),
   },
 });
 

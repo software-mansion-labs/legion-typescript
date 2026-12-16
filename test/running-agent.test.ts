@@ -1075,7 +1075,9 @@ describe("lifecycle", () => {
       functions: {
         hang: () => {
           signal = Vault.signal();
-          return new Promise(() => {});
+          return new Promise((_resolve, reject) =>
+            signal?.addEventListener("abort", () => reject(signal?.reason)),
+          );
         },
       },
     });
@@ -1084,7 +1086,9 @@ describe("lifecycle", () => {
       { sandboxTimeout: 100 },
     );
 
-    expect(textOf(await agent.eval("return Hanging.hang()"))).toContain("timed out after 100 ms");
+    expect(textOf(await agent.eval("return Hanging.hang()"))).toContain(
+      "timed out after 100 ms and was killed",
+    );
     expect(signal?.aborted).toBe(true);
   });
 });
