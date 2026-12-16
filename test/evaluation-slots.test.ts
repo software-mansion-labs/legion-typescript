@@ -149,7 +149,7 @@ describe("maxConcurrentEvaluations", () => {
     await sleep(50);
 
     expect(textOf(await waiter.eval("return 2"))).toContain(
-      "timed out after 100 ms waiting for the host",
+      "timed out after 100 ms waiting for a free evaluation slot",
     );
     const controller = new AbortController();
     const aborted = waiter.eval("return 3", { signal: controller.signal });
@@ -334,7 +334,7 @@ describe("an evaluation's tool calls", () => {
     expect(pending.running).toBe(1);
     const waiting = next.eval("return Pending.running()");
     expect(textOf(await probe.eval("return 1"))).toContain(
-      "timed out after 300 ms waiting for the host",
+      "timed out after 300 ms waiting for a free evaluation slot",
     );
 
     pending.gate.open();
@@ -355,7 +355,7 @@ describe("an evaluation's tool calls", () => {
     expect(timedOut.map(textOf).every((text) => text.includes("was killed"))).toBe(true);
 
     expect(textOf(await asPrincipal("mallory", () => third.eval("return 1")))).toContain(
-      "it did not run",
+      "the code did not run",
     );
     expect((await asPrincipal("ada", () => third.eval("return 2"))).status).toBe("ok");
     pending.gate.open();
@@ -377,7 +377,7 @@ describe("an evaluation's tool calls", () => {
     const agent = await started(PendingAgent, { sandboxTimeout: 200 });
     expect(textOf(await agent.eval(MANY_WAITING))).toContain("was killed");
     for (let round = 0; round < 4; round++) {
-      expect(textOf(await agent.eval(MANY_WAITING))).toContain("it did not run");
+      expect(textOf(await agent.eval(MANY_WAITING))).toContain("the code did not run");
     }
     expect(pending.running).toBe(32);
 

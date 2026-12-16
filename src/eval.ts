@@ -123,7 +123,7 @@ export function runEval(run: EvalRun): Promise<EvalOutcome> {
     if (!outcome) {
       return {
         ok: false,
-        error: `evaluation timed out after ${config.sandboxTimeout} ms waiting for the host, which runs as many evaluations as it may; it did not run, so try again`,
+        error: `evaluation timed out after ${config.sandboxTimeout} ms waiting for a free evaluation slot; the code did not run, so try again`,
       };
     }
     if (!outcome.ok) return outcome;
