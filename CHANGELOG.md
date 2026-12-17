@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.1.0 - Unreleased
+## v0.1.0 - 2026-12-17
 
 The first release: a TypeScript port of [Legion for Elixir](https://github.com/software-mansion/legion).
 

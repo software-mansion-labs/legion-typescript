@@ -18,6 +18,9 @@
     "mcp",
     "code-execution"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "sideEffects": false,
   "engines": {
