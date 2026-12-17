@@ -1,0 +1,63 @@
+name: Publish to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      release-type:
+        description: Type of release to publish. The version comes from package.json; beta and rc number themselves from it.
+        type: choice
+        options: [stable, beta, rc]
+        default: stable
+      dry-run:
+        description: Dry run - no actual publish or git push.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # npm's trusted publisher names this environment, and the environment only
+    # deploys from main, so a workflow copy on another branch can't publish.
+    environment: npm
+    permissions:
+      contents: write # pushes the release tag
+      id-token: write # npm trusted publishing
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.33.0
+      # Holds an OIDC token, so no dependency cache another workflow could have written.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org/
+      - name: Read the version
+        id: version
+        env:
+          RELEASE_TYPE: ${{ inputs.release-type }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if [ "$RELEASE_TYPE" = stable ] && ! grep -q "^## v$version - [0-9]" CHANGELOG.md; then
+            echo "CHANGELOG.md has no dated v$version entry" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: software-mansion/npm-package-publish@bbfbcdf3f27e2dc288d7d56f5989a731efc79e6f # main after 1.0.0, pins its own actions
+        with:
+          package-name: "@swmansion/legion"
+          package-json-path: package.json
+          install-dependencies-command: pnpm install --frozen-lockfile
+          release-type: ${{ inputs.release-type }}
+          version: ${{ steps.version.outputs.version }}
+          perform-git-operations: ${{ inputs.release-type == 'stable' }}
+          dry-run: ${{ inputs.dry-run }}
